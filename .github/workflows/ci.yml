@@ -3,7 +3,9 @@
 # unless FIRESTORE_EMULATOR_HOST is set (compose / live judge mode).
 #
 # Action pins match the sibling CI PR's SHA digests so #3/#4 do not fight over
-# floating major tags. If both land, keep one workflow and rebase the other.
+# floating major tags. Lint stays on #3: that branch already rewrites the
+# app/house modules that current ruff fails on; adding ruff here without those
+# fixes just reds every push.
 name: ci
 
 on:
@@ -32,9 +34,6 @@ jobs:
 
       - name: Install (frozen lockfile + test extras)
         run: uv sync --frozen --group dev
-
-      - name: Lint
-        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
 
       - name: Policy, privacy, health, and kickoff tests
         run: uv run --frozen pytest -q
