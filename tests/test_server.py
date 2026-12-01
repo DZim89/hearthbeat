@@ -107,3 +107,17 @@ def test_pure_scheduled_with_history_renders_green():
     assert label == "scheduled"
     assert cls == "scheduled"
     assert by == "sa@x"
+
+
+def test_health_is_public_liveness():
+    """Cloud Scheduler / compose kickoff probe the process here. Keep it
+    public, secret-free, and 200 as long as the worker is up."""
+    from fastapi.testclient import TestClient
+
+    from app.server import api
+
+    r = TestClient(api).get("/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] == "true"
+    assert body["service"] == "hearthbeat"

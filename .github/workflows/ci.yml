@@ -1,0 +1,26 @@
+# Offline unit checks for the household-ops agent.
+# No secrets, no Google credentials, no house. Emulator pipeline tests skip
+# unless FIRESTORE_EMULATOR_HOST is set (compose / live judge mode).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install (frozen lockfile + test extras)
+        run: uv sync --frozen --group dev
+      - name: Policy, privacy, health, and kickoff tests
+        run: uv run pytest tests/ -q
