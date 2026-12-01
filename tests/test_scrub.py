@@ -65,7 +65,7 @@ def test_assert_clean_raises_on_leak(tmap):
 def test_substring_names_do_not_overfire(tmap):
     # An alias must not match inside an unrelated word.
     alias = tmap.entries[0].aliases[0]
-    out, hits = scrub.apply_map(f"the {alias}ish weather", tmap)
+    _out, hits = scrub.apply_map(f"the {alias}ish weather", tmap)
     assert hits == 0
 
 

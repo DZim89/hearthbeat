@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from pathlib import Path
 
 from house import config, scrub
 
@@ -51,7 +50,7 @@ def main() -> int:
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="ignore")
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         try:
             scrub.assert_clean(text, tmap)

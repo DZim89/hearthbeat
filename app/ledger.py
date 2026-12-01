@@ -36,10 +36,10 @@ RUN_COST_MICROCENTS: dict[str, int] = defaultdict(int)
 # Plugins for currently-executing runs, keyed by run_id (set by
 # runcontrol.execute_run) so pure-code agents (PolicyGate, Dispatcher) emit
 # through the right run's sink even if two runs overlap in one process.
-ACTIVE: dict[str, "LedgerPlugin"] = {}
+ACTIVE: dict[str, LedgerPlugin] = {}
 
 
-def active_for(run_id: str) -> "LedgerPlugin | None":
+def active_for(run_id: str) -> LedgerPlugin | None:
     return ACTIVE.get(run_id)
 
 
@@ -210,7 +210,7 @@ class LedgerPlugin(BasePlugin):
                     **attrs,
                 }
             )
-        except Exception as e:  # noqa: BLE001 — observability must not kill runs
+        except Exception as e:  # observability must not kill runs
             print(f"[ledger] emit failed for {event_type}: {e}")
 
     def emit_public(self, event_type: str, **attrs: Any) -> None:
@@ -237,7 +237,7 @@ class LedgerPlugin(BasePlugin):
             from app import runcontrol
 
             runcontrol.on_agent_complete(self.run_id, agent.name, callback_context)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             print(f"[ledger] checkpoint hook failed after {agent.name}: {e}")
         return None
 
@@ -300,7 +300,7 @@ class LedgerPlugin(BasePlugin):
                 (d / f"{idx:03d}.json").write_text(
                     llm_response.model_dump_json(exclude_none=True), encoding="utf-8"
                 )
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 print(f"[ledger] RECORD_LLM failed for {agent}: {e}")
         return None
 

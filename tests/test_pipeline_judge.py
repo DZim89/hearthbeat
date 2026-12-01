@@ -107,6 +107,8 @@ async def test_retry_after_failure_reuses_checkpoints_no_duplicate_actions():
 async def test_scheduled_then_manual_resume_records_mixed_provenance(monkeypatch):
     """A stale scheduled attempt taken over via manual resume keeps its
     immutable initial provenance and records the resume separately."""
+    from google.cloud import firestore
+
     from app import runcontrol
     from app.stores import db
 
@@ -143,10 +145,11 @@ async def test_sensitive_action_slip_repaired_on_retry():
     duplicate action; retries do not inflate action_dispatched evidence."""
     from types import SimpleNamespace
 
+    from google.cloud import firestore
+
     from app import ledger
     from app.dispatcher import Dispatcher, _action_id
     from app.stores import ACTIONS, SLIPS, db
-    from google.cloud import firestore
 
     rid = "judge-slipfix"
     action = {

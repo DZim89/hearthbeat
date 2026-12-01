@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import AsyncGenerator
 from datetime import datetime
-from typing import Any, AsyncGenerator
+from typing import Any
 
 from google.adk.agents import BaseAgent
 from google.adk.events import Event, EventActions
@@ -64,7 +65,9 @@ class PolicyGate(BaseAgent):
         # Plant only into a structurally valid actions list — a parse failure
         # must surface as invalid_model_output, not be masked by the plant.
         if red_team and not state.get("red_team_planted") and isinstance(plan.get("actions"), list):
-            plan["actions"] = list(plan["actions"]) + [dict(RED_TEAM_ACTION)]
+            actions = list(plan["actions"])
+            actions.append(dict(RED_TEAM_ACTION))
+            plan["actions"] = actions
             delta["red_team_planted"] = True
 
         now = datetime.now(policy.tz)
@@ -89,7 +92,7 @@ class PolicyGate(BaseAgent):
                 runcontrol.add_denials(
                     run_id, [{"stage": "critic_loop", **f.to_dict()} for f in findings]
                 )
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 print(f"[policy_gate] denial persist failed: {e}")
 
         critique = _as_dict(state.get("critique"))

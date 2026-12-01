@@ -14,12 +14,11 @@ from __future__ import annotations
 
 import html
 import os
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-
-from datetime import datetime, timedelta, timezone
 
 from app import ledger, runcontrol
 from app.stores import ACTIONS, RUNS, SLIPS, db, is_simulated
@@ -43,7 +42,7 @@ def _verify_scheduler_oidc(request: Request) -> str:
 
         audience = os.environ.get("SERVICE_URL") or str(request.base_url).rstrip("/")
         claims = id_token.verify_oauth2_token(token, ga_requests.Request(), audience=audience)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise HTTPException(403, f"OIDC verification failed: {e}") from e
     email = claims.get("email", "")
     if not claims.get("email_verified") or email != SCHEDULER_SA:
@@ -183,7 +182,7 @@ def _within_run_window(doc: dict, started_at, ended_at, *, skew_s: int = 10) -> 
     ts = doc.get("created_at")
     if ts is None or started_at is None:
         return False
-    end = ended_at or datetime.now(timezone.utc)
+    end = ended_at or datetime.now(UTC)
     skew = timedelta(seconds=skew_s)
     return (started_at - skew) <= ts <= (end + skew)
 

@@ -14,9 +14,8 @@ worst you can do is add an action the whitelist refuses."""
 
 from __future__ import annotations
 
-import json
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from google.cloud import firestore
 
@@ -155,7 +154,7 @@ def _notify_slips(tmap: scrub.TokenMap) -> None:
             )
             events.emit("slip_notified", slip_id=snap.id, target=str(s.get("target")))
             print(f"[poller] permission slip sent to phone: {snap.id}")
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             print(f"[poller] slip notify failed {snap.id}: {e}")
 
 
@@ -195,7 +194,7 @@ def _check_approval_helper() -> None:
 def _requeue_stale_claims() -> None:
     """A poller that died between claim and completion must not strand the
     action in status=claimed forever."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for snap in db().collection(ACTIONS).where("status", "==", "claimed").get():
         at = (snap.to_dict() or {}).get("claimed_at")
         if at and (now - at).total_seconds() > 600:
@@ -206,7 +205,7 @@ def _requeue_stale_claims() -> None:
 def _judge_auto_approve() -> None:
     """Judge mode has no phone: slips auto-approve after a visible delay,
     honestly labeled decided_via=judge_auto."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for snap in db().collection(SLIPS).where("status", "==", "notified").get():
         s = snap.to_dict() or {}
         at = s.get("notified_at")
@@ -220,18 +219,18 @@ def cycle() -> None:
         if _claim(snap.reference):
             try:
                 _execute(snap.id, snap.reference.get().to_dict() or {}, tmap)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 snap.reference.update({"status": "failed", "result": str(e)[:300]})
                 events.emit("action_failed", action_id=snap.id, error=str(e)[:200])
                 print(f"[poller] {snap.id} failed: {e}")
     _notify_slips(tmap)
     try:
         _check_approval_helper()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"[poller] approval helper read failed: {e}")
     try:
         _requeue_stale_claims()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"[poller] stale-claim requeue failed: {e}")
     if config.SIMULATED:
         _judge_auto_approve()
@@ -242,7 +241,7 @@ def main() -> None:
     while True:
         try:
             cycle()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             print(f"[poller] cycle failed: {e}")
         time.sleep(config.POLL_SECONDS)
 

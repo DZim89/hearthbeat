@@ -46,7 +46,7 @@ def probe(client: genai.Client, model: str) -> tuple[bool, str]:
             if text:
                 return True, f"{cfg_name}: {text[:40]!r} ({usage})"
             return False, f"{cfg_name}: EMPTY TEXT ({usage})"
-        except Exception as e:  # noqa: BLE001 — canary reports everything
+        except Exception as e:  # canary reports everything
             msg = str(e)[:160]
             if "thinking" in msg.lower() or "INVALID_ARGUMENT" in msg:
                 continue  # try next config shape

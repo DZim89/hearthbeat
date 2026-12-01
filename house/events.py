@@ -26,5 +26,5 @@ def emit(event_type: str, run_id: str = "house", **attrs: Any) -> None:
             }
         )
         _sink.flush()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"[house.events] emit failed for {event_type}: {e}")

@@ -251,7 +251,13 @@ def scan_hashed(
     Returns the number of matches (0 == provably clean w.r.t. the map).
     """
     text = _neutralize_tokens(text, known_tokens)
-    words = re.findall(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", text, re.UNICODE)
+    # ASCII apostrophe and U+2019, so a name like O'Brien stays one word.
+    apostrophes = "'\u2019"
+    words = re.findall(
+        rf"[^\W\d_]+(?:[{apostrophes}-][^\W\d_]+)*",
+        text,
+        re.UNICODE,
+    )
     lowered = [w.lower() for w in words]
     matches = 0
     for n in range(1, max_ngram + 1):

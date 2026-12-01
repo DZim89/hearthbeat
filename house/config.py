@@ -31,7 +31,7 @@ def _from_vault(key: str) -> str:
     )
     try:
         return str(json.loads(path.read_text(encoding="utf-8")).get(key, ""))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
 
 

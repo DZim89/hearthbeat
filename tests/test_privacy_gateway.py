@@ -1,12 +1,11 @@
 """P0: the house privacy parser must FAIL CLOSED — unparseable detector
 output is never 'no PII found', and both-tiers-invalid means no write."""
 
-import json
 
 import pytest
 
-from house import email_ingest, privacy_gateway as pg
-
+from house import email_ingest
+from house import privacy_gateway as pg
 
 # ---- _parse_spans ----------------------------------------------------------
 

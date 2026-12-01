@@ -4,11 +4,11 @@ missioncontrol()); this belt additionally requires every displayed row to sit
 inside the run's own server-timestamp window, with only a disclosed ±10s
 clock-skew tolerance. Missing timestamps show nothing."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from app.server import _within_run_window
 
-T0 = datetime(2026, 8, 31, 13, 45, tzinfo=timezone.utc)
+T0 = datetime(2026, 8, 31, 13, 45, tzinfo=UTC)
 T_END = T0 + timedelta(minutes=3)
 
 
@@ -36,7 +36,7 @@ def test_exact_boundaries_with_disclosed_skew():
 
 
 def test_running_run_uses_now_as_end():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     assert _within_run_window({"created_at": now - timedelta(seconds=10)},
                               now - timedelta(minutes=5), None)
     assert not _within_run_window({"created_at": now - timedelta(minutes=10)},
