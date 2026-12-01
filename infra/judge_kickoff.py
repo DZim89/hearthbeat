@@ -9,7 +9,6 @@ fixture school email. A timeout names exactly what was still missing."""
 from __future__ import annotations
 
 import os
-import sys
 import time
 
 import httpx
@@ -24,7 +23,7 @@ def wait_health(deadline: float) -> None:
         try:
             if httpx.get(f"{AGENT}/health", timeout=3).status_code == 200:
                 return
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         time.sleep(2)
     raise SystemExit(f"KICKOFF TIMEOUT: {AGENT}/health never returned 200 — is the agent container up?")
@@ -52,7 +51,7 @@ def wait_seeded(deadline: float) -> None:
     while time.monotonic() < deadline:
         try:
             home_ready, mail_ready = _readiness()
-        except Exception as e:  # noqa: BLE001 — emulator may still be booting
+        except Exception as e:  # emulator may still be booting
             print(f"[kickoff] readiness probe error (retrying): {e}")
         if home_ready and mail_ready:
             print("[kickoff] house seeded: snapshot mirrored + school email ingested")

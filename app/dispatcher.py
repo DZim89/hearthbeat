@@ -19,12 +19,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import AsyncGenerator
 from datetime import datetime
-from typing import Any, AsyncGenerator
+from typing import Any
 
-from google.api_core import exceptions as gexc
 from google.adk.agents import BaseAgent
 from google.adk.events import Event, EventActions
+from google.api_core import exceptions as gexc
 from google.cloud import firestore
 
 from app import ledger
@@ -168,7 +169,7 @@ class Dispatcher(BaseAgent):
             runcontrol.record_plan(run_id, plan, dispatched)
             if denials:
                 runcontrol.add_denials(run_id, denials)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             print(f"[dispatcher] run doc update failed: {e}")
 
         yield Event(

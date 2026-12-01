@@ -1,7 +1,6 @@
 """Judge-kickoff readiness polling: success, partial readiness, timeout
 wording, probe retry, and non-2xx trigger failure."""
 
-import time
 from types import SimpleNamespace
 
 import pytest

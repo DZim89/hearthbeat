@@ -86,7 +86,7 @@ def _parse_spans(raw: str) -> list[str]:
         except json.JSONDecodeError as e:
             raise SpanParseError(f"invalid JSON in detector response: {e.msg}") from e
         if not isinstance(arr, list):
-            raise SpanParseError("detector JSON is not a list")
+            raise SpanParseError("detector JSON is not a list") from None
     out: list[str] = []
     for i, item in enumerate(arr):
         if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
@@ -169,7 +169,7 @@ def detect_pii(text: str) -> tuple[list[str], str]:
     if config.PRIVACY_TIER == "gemma":
         try:
             return _detect_via_ollama(text), "gemma"
-        except Exception as e:  # noqa: BLE001 — one fallback, then fail closed
+        except Exception as e:  # one fallback, then fail closed
             print(f"[privacy_gateway] gemma unusable ({e}); one qwen fallback")
     return _detect_via_qwen(text), "qwen"
 

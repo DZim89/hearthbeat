@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from google.cloud import firestore
@@ -62,7 +62,7 @@ def build_snapshot() -> dict[str, Any]:
         if slim.get("media_title"):
             slim["media_title"] = _free_text(str(slim["media_title"]))
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     calendar = [
         {
             "summary": _free_text(ev.get("summary", "")),
@@ -112,7 +112,7 @@ def main() -> None:
     while True:
         try:
             mirror_once()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             print(f"[mirror] cycle failed: {e}")
         time.sleep(config.MIRROR_SECONDS)
 

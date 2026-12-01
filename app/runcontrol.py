@@ -12,7 +12,7 @@ so even a full re-dispatch cannot duplicate them.
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from google.adk.apps import App
@@ -64,7 +64,7 @@ def claim_run(run_id: str, trigger_source: str, triggered_by: str) -> dict[str, 
                 "attempt": 1,
                 "attempt_history": [
                     {"attempt": 1, "source": trigger_source, "principal": triggered_by,
-                     "at": datetime.now(timezone.utc).isoformat()}
+                     "at": datetime.now(UTC).isoformat()}
                 ],
                 "heartbeat_at": firestore.SERVER_TIMESTAMP,
                 "started_at": firestore.SERVER_TIMESTAMP,
@@ -80,7 +80,7 @@ def claim_run(run_id: str, trigger_source: str, triggered_by: str) -> dict[str, 
         hb = data.get("heartbeat_at")
         fresh = (
             hb is not None
-            and (datetime.now(timezone.utc) - hb).total_seconds() < HEARTBEAT_STALE_SECONDS
+            and (datetime.now(UTC) - hb).total_seconds() < HEARTBEAT_STALE_SECONDS
         )
         if data.get("status") == "running" and fresh:
             return {"claimed": False, "noop": "in_progress"}
@@ -99,7 +99,7 @@ def claim_run(run_id: str, trigger_source: str, triggered_by: str) -> dict[str, 
                 "attempt_history": firestore.ArrayUnion(
                     [{"attempt": next_attempt, "source": trigger_source,
                       "principal": triggered_by,
-                      "at": datetime.now(timezone.utc).isoformat()}]
+                      "at": datetime.now(UTC).isoformat()}]
                 ),
                 "heartbeat_at": firestore.SERVER_TIMESTAMP,
             }
@@ -146,7 +146,7 @@ def on_agent_complete(run_id: str, agent_name: str, callback_context) -> None:
 
 
 def add_denials(run_id: str, rows: list[dict[str, Any]]) -> None:
-    stamped = [{**r, "at": datetime.now(timezone.utc).isoformat()} for r in rows]
+    stamped = [{**r, "at": datetime.now(UTC).isoformat()} for r in rows]
     _run_ref(run_id).update({"denials": firestore.ArrayUnion(stamped)})
 
 
@@ -245,7 +245,7 @@ async def execute_run(
             plugin.sink.flush()
         try:
             _run_ref(run_id).update({"status": "failed", "error": str(e)[:500]})
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         raise
     finally:

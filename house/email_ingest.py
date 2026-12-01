@@ -75,7 +75,7 @@ def main() -> None:
             try:
                 ingest_file(path)
                 retries.pop(str(path), None)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 n = retries.get(str(path), 0) + 1
                 retries[str(path)] = n
                 print(f"[ingest] {path.name} failed (attempt {n}/5): {e}")
