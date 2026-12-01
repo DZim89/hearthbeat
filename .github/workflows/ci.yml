@@ -1,6 +1,9 @@
 # Offline unit checks for the household-ops agent.
 # No secrets, no Google credentials, no house. Emulator pipeline tests skip
 # unless FIRESTORE_EMULATOR_HOST is set (compose / live judge mode).
+#
+# Action pins match the sibling CI PR's SHA digests so #3/#4 do not fight over
+# floating major tags. If both land, keep one workflow and rebase the other.
 name: ci
 
 on:
@@ -16,11 +19,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.12"
           enable-cache: true
+
       - name: Install (frozen lockfile + test extras)
         run: uv sync --frozen --group dev
+
+      - name: Lint
+        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
+
       - name: Policy, privacy, health, and kickoff tests
-        run: uv run pytest tests/ -q
+        run: uv run --frozen pytest -q

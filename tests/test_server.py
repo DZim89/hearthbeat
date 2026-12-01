@@ -109,14 +109,28 @@ def test_pure_scheduled_with_history_renders_green():
     assert by == "sa@x"
 
 
-def test_health_is_public_liveness():
+def test_health_is_public_liveness(monkeypatch):
     """Cloud Scheduler / compose kickoff probe the process here. Keep it
-    public, secret-free, and 200 as long as the worker is up."""
+    public, secret-free, and 200 as long as the worker is up — even when
+    Google/Firestore credential env vars are absent."""
+    for key in (
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GCLOUD_PROJECT",
+        "FIRESTORE_EMULATOR_HOST",
+        "GOOGLE_API_KEY",
+        "HEARTH_TRIGGER_TOKEN",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    import importlib
+
+    import app.server as server
+
+    importlib.reload(server)
     from fastapi.testclient import TestClient
 
-    from app.server import api
-
-    r = TestClient(api).get("/health")
+    r = TestClient(server.api).get("/health")
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] == "true"
