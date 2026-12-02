@@ -31,6 +31,10 @@ def _clean_subprocess_env(**extra: str) -> dict[str, str]:
         "PYTHONPATH": str(ROOT),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
+    # Preserve Windows process-bootstrap vars when present (CI is Linux).
+    for key in ("SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "USERPROFILE", "COMSPEC"):
+        if key in os.environ:
+            env[key] = os.environ[key]
     env.update(extra)
     return env
 
@@ -184,3 +188,30 @@ def test_trigger_rejects_mismatched_token_without_credentials():
         "assert r.status_code == 403\n"
     )
     _run_isolated(script, _clean_subprocess_env(HEARTH_TRIGGER_TOKEN="expected-token"))
+
+
+def test_trigger_valid_token_passes_auth_without_credentials():
+    """Correct X-Hearth-Token clears auth; missing egress guard then 500s
+    before any run is claimed (no Firestore touch required for this assert)."""
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "with TestClient(api) as client:\n"
+        "    r = client.post('/trigger', headers={'X-Hearth-Token': 'expected-token'})\n"
+        "assert r.status_code == 500, r.text\n"
+        "assert 'egress' in r.json()['detail'].lower()\n"
+    )
+    _run_isolated(script, _clean_subprocess_env(HEARTH_TRIGGER_TOKEN="expected-token"))
+
+
+def test_trigger_simulated_home_skips_token_without_credentials():
+    """SIMULATED_HOME=1 opens manual trigger auth; without the emulator host
+    the request still must not 403 on the token gate."""
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "with TestClient(api, raise_server_exceptions=False) as client:\n"
+        "    r = client.post('/trigger')\n"
+        "assert r.status_code != 403, r.text\n"
+    )
+    _run_isolated(script, _clean_subprocess_env(SIMULATED_HOME="1"))
