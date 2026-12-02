@@ -199,7 +199,9 @@ config/     policy.yaml (the action whitelist), prices.yaml; the REAL token map
             lives here on the house machine only — gitignored
 fixtures/   the invented demo family + recorded LLM responses for judge mode
 infra/      idempotent gcloud setup, BQ views, canary, judge kickoff
-tests/      the scrub round-trip and policy table tests (the graded core)
+tests/      the scrub round-trip and policy table tests (the graded core);
+            GitHub Actions `ci` runs them on every push/PR with no secrets.
+            Emulator pipeline tests skip unless FIRESTORE_EMULATOR_HOST is set.
 docs/       architecture, demo runbook, the HA automation
 ```
 
