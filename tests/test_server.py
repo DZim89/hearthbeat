@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from app.server import _within_run_window
@@ -15,6 +16,8 @@ from app.server import _within_run_window
 T0 = datetime(2026, 8, 31, 13, 45, tzinfo=timezone.utc)
 T_END = T0 + timedelta(minutes=3)
 ROOT = Path(__file__).resolve().parents[1]
+# Empty home so ambient ADC under the developer workstation HOME cannot leak in.
+_CLEAN_HOME = tempfile.mkdtemp(prefix="hearthbeat-test-home-")
 
 
 def _doc(offset_s):
@@ -25,14 +28,15 @@ def _clean_subprocess_env(**extra: str) -> dict[str, str]:
     """Minimal env for isolated FastAPI checks — no ambient Google/token bleed."""
     env = {
         "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", "/tmp"),
+        "HOME": _CLEAN_HOME,
+        "USERPROFILE": _CLEAN_HOME,
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
         "PYTHONPATH": str(ROOT),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     # Preserve Windows process-bootstrap vars when present (CI is Linux).
-    for key in ("SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "USERPROFILE", "COMSPEC"):
+    for key in ("SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "COMSPEC"):
         if key in os.environ:
             env[key] = os.environ[key]
     env.update(extra)
