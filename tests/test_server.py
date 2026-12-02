@@ -21,6 +21,33 @@ def _doc(offset_s):
     return {"created_at": T0 + timedelta(seconds=offset_s)}
 
 
+def _clean_subprocess_env(**extra: str) -> dict[str, str]:
+    """Minimal env for isolated FastAPI checks — no ambient Google/token bleed."""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
+        "PYTHONPATH": str(ROOT),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    env.update(extra)
+    return env
+
+
+def _run_isolated(script: str, env: dict[str, str]) -> None:
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+
+
 def test_row_inside_window_shown():
     assert _within_run_window(_doc(30), T0, T_END)
 
@@ -119,71 +146,41 @@ def test_health_is_public_liveness():
     public, secret-free, and 200 as long as the worker is up — even when
     Google/Firestore credential env vars are absent.
 
-    Import runs in a fresh subprocess so clearing env cannot mutate
-    in-process `app.server` module state for later tests.
+    Import runs in a fresh subprocess with a minimal env so ambient host
+    credentials cannot leak into the check.
     """
-    env = os.environ.copy()
-    for key in (
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "GOOGLE_CLOUD_PROJECT",
-        "GCLOUD_PROJECT",
-        "FIRESTORE_EMULATOR_HOST",
-        "GOOGLE_API_KEY",
-        "HEARTH_TRIGGER_TOKEN",
-    ):
-        env.pop(key, None)
-    env["PYTHONPATH"] = str(ROOT)
-
     script = (
         "from fastapi.testclient import TestClient\n"
         "from app.server import api\n"
-        "r = TestClient(api).get('/health')\n"
+        "with TestClient(api) as client:\n"
+        "    r = client.get('/health')\n"
         "assert r.status_code == 200\n"
         "body = r.json()\n"
         "assert body['ok'] == 'true'\n"
         "assert body['service'] == 'hearthbeat'\n"
     )
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=ROOT,
-        env=env,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert completed.returncode == 0, completed.stderr or completed.stdout
+    _run_isolated(script, _clean_subprocess_env())
 
 
 def test_trigger_rejects_missing_token_without_credentials():
-    """Manual /trigger stays closed when HEARTH_TRIGGER_TOKEN is unset and
-    Google/Firestore credentials are absent (non-simulated mode)."""
-    env = os.environ.copy()
-    for key in (
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "GOOGLE_CLOUD_PROJECT",
-        "GCLOUD_PROJECT",
-        "FIRESTORE_EMULATOR_HOST",
-        "GOOGLE_API_KEY",
-        "HEARTH_TRIGGER_TOKEN",
-        "SIMULATED_HOME",
-    ):
-        env.pop(key, None)
-    env["PYTHONPATH"] = str(ROOT)
-
+    """Manual /trigger stays closed when HEARTH_TRIGGER_TOKEN is unset."""
     script = (
         "from fastapi.testclient import TestClient\n"
         "from app.server import api\n"
-        "r = TestClient(api).post('/trigger')\n"
+        "with TestClient(api) as client:\n"
+        "    r = client.post('/trigger')\n"
         "assert r.status_code == 403\n"
     )
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=ROOT,
-        env=env,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
+    _run_isolated(script, _clean_subprocess_env())
+
+
+def test_trigger_rejects_mismatched_token_without_credentials():
+    """Wrong X-Hearth-Token also stays closed outside simulated mode."""
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "with TestClient(api) as client:\n"
+        "    r = client.post('/trigger', headers={'X-Hearth-Token': 'wrong-token'})\n"
+        "assert r.status_code == 403\n"
     )
-    assert completed.returncode == 0, completed.stderr or completed.stdout
+    _run_isolated(script, _clean_subprocess_env(HEARTH_TRIGGER_TOKEN="expected-token"))
