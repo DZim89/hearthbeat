@@ -150,5 +150,40 @@ def test_health_is_public_liveness():
         check=False,
         capture_output=True,
         text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+
+
+def test_trigger_rejects_missing_token_without_credentials():
+    """Manual /trigger stays closed when HEARTH_TRIGGER_TOKEN is unset and
+    Google/Firestore credentials are absent (non-simulated mode)."""
+    env = os.environ.copy()
+    for key in (
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GCLOUD_PROJECT",
+        "FIRESTORE_EMULATOR_HOST",
+        "GOOGLE_API_KEY",
+        "HEARTH_TRIGGER_TOKEN",
+        "SIMULATED_HOME",
+    ):
+        env.pop(key, None)
+    env["PYTHONPATH"] = str(ROOT)
+
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "r = TestClient(api).post('/trigger')\n"
+        "assert r.status_code == 403\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout
