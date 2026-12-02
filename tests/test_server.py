@@ -206,12 +206,15 @@ def test_trigger_valid_token_passes_auth_without_credentials():
 
 def test_trigger_simulated_home_skips_token_without_credentials():
     """SIMULATED_HOME=1 opens manual trigger auth; without the emulator host
-    the request still must not 403 on the token gate."""
+    the request clears the token gate then hits the judge-mode db() guard."""
     script = (
         "from fastapi.testclient import TestClient\n"
         "from app.server import api\n"
-        "with TestClient(api, raise_server_exceptions=False) as client:\n"
-        "    r = client.post('/trigger')\n"
-        "assert r.status_code == 500, r.text\n"
+        "with TestClient(api) as client:\n"
+        "    try:\n"
+        "        client.post('/trigger')\n"
+        "        raise AssertionError('expected FIRESTORE_EMULATOR_HOST RuntimeError')\n"
+        "    except RuntimeError as exc:\n"
+        "        assert 'FIRESTORE_EMULATOR_HOST' in str(exc), exc\n"
     )
     _run_isolated(script, _clean_subprocess_env(SIMULATED_HOME="1"))
