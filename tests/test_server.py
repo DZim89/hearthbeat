@@ -5,11 +5,16 @@ inside the run's own server-timestamp window, with only a disclosed ±10s
 clock-skew tolerance. Missing timestamps show nothing."""
 
 from datetime import datetime, timedelta, timezone
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 from app.server import _within_run_window
 
 T0 = datetime(2026, 8, 31, 13, 45, tzinfo=timezone.utc)
 T_END = T0 + timedelta(minutes=3)
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _doc(offset_s):
@@ -109,10 +114,15 @@ def test_pure_scheduled_with_history_renders_green():
     assert by == "sa@x"
 
 
-def test_health_is_public_liveness(monkeypatch):
+def test_health_is_public_liveness():
     """Cloud Scheduler / compose kickoff probe the process here. Keep it
     public, secret-free, and 200 as long as the worker is up — even when
-    Google/Firestore credential env vars are absent."""
+    Google/Firestore credential env vars are absent.
+
+    Import runs in a fresh subprocess so clearing env cannot mutate
+    in-process `app.server` module state for later tests.
+    """
+    env = os.environ.copy()
     for key in (
         "GOOGLE_APPLICATION_CREDENTIALS",
         "GOOGLE_CLOUD_PROJECT",
@@ -121,17 +131,24 @@ def test_health_is_public_liveness(monkeypatch):
         "GOOGLE_API_KEY",
         "HEARTH_TRIGGER_TOKEN",
     ):
-        monkeypatch.delenv(key, raising=False)
+        env.pop(key, None)
+    env["PYTHONPATH"] = str(ROOT)
 
-    import importlib
-
-    import app.server as server
-
-    importlib.reload(server)
-    from fastapi.testclient import TestClient
-
-    r = TestClient(server.api).get("/health")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["ok"] == "true"
-    assert body["service"] == "hearthbeat"
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "r = TestClient(api).get('/health')\n"
+        "assert r.status_code == 200\n"
+        "body = r.json()\n"
+        "assert body['ok'] == 'true'\n"
+        "assert body['service'] == 'hearthbeat'\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
