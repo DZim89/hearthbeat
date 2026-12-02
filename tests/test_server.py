@@ -212,6 +212,6 @@ def test_trigger_simulated_home_skips_token_without_credentials():
         "from app.server import api\n"
         "with TestClient(api, raise_server_exceptions=False) as client:\n"
         "    r = client.post('/trigger')\n"
-        "assert r.status_code != 403, r.text\n"
+        "assert r.status_code == 500, r.text\n"
     )
     _run_isolated(script, _clean_subprocess_env(SIMULATED_HOME="1"))
