@@ -288,6 +288,7 @@ def test_a_newsletter_wrapper_with_no_font_size_keeps_its_text():
 @pytest.mark.parametrize("css", [
     "DIV.notice{display:none}", '@import "x"; .notice{display:none}',
     "@media print{.b{color:red}} .notice{display:none}",
+    ".notice{display:none;visibility:visible}", ".notice{display:block;opacity:0}",
 ])
 def test_a_plain_hiding_rule_still_hides(css):
     mail = _html(f'<style>{css}</style><p>News.</p><div class="notice">Unseen.</div>')
@@ -301,6 +302,15 @@ def test_a_plain_hiding_rule_still_hides(css):
 def test_no_address_survives_being_split_or_recased(html, clean_model):
     out = g.screen(_html(html), TMAP).body
     assert out in ("Pay at [link] now", "Pay at ev[link] now")
+
+
+@pytest.mark.parametrize("text", [
+    "[\u200b[OTHER]\u200b]", "[\ue000[OTHER]\ue000]", "[<b>[OTHER]</b>]", "[<!-- -->[OTHER]<!-- -->]",
+])
+def test_token_brackets_never_leave_even_when_split(text, clean_model):
+    for mail in (g.Mail("s", text), _html(f"<p>{text}</p>")):
+        body = g.screen(mail, TMAP).body
+        assert "[[" not in body and "]]" not in body
 
 
 def test_a_split_address_is_a_link_to_the_policy_too():
@@ -569,6 +579,23 @@ def test_sent_mail_is_never_reported_as_held(ingest, monkeypatch, tmp_path):
     email_ingest.ingest_waiting(retries, now)
     assert not path.exists() and retries == {}
     assert len(asked) == 2                               # new mail under the same name is read
+
+
+def test_a_notice_is_not_repeated_when_the_file_will_not_move(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "WATCH_DIR", tmp_path)
+    monkeypatch.setattr(g, "_told_in_place", set())
+    (tmp_path / "held").mkdir()
+    (tmp_path / "held" / "a.eml").write_bytes(b"x")
+    _, files = g.held_notice()
+
+    def stuck(*_):
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(g, "shelve", stuck)
+    g.mark_told(files)
+    assert g.held_notice() == ("", [])
+    (tmp_path / "held" / "b.eml").write_bytes(b"y")
+    assert [f.name for f in g.held_notice()[1]] == ["b.eml"]
 
 
 def test_unscreenable_mail_is_retried_then_set_aside_never_sent(ingest, monkeypatch, tmp_path):

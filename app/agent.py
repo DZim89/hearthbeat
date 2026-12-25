@@ -70,6 +70,8 @@ def withhold_unsafe_facts(callback_context, llm_response):
         p.text for p in parts if getattr(p, "text", None) and not getattr(p, "thought", None)
     )
     reasons = untrusted.scan(text) if text else []
+    if untrusted.has_link(text):  # screened mail has none left to repeat
+        reasons.append("link")
     if not reasons:
         return None
     active = ledger.active_for(str(callback_context.state.get("run_id", "")))

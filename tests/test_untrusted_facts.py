@@ -31,6 +31,11 @@ def test_injected_facts_are_replaced_with_a_fixed_sentence():
     assert [p.text for p in out.content.parts] == [agent.WITHHELD_FACTS]
 
 
+def test_a_link_in_the_facts_is_withheld():
+    out = _check(_response(genai_types.Part(text="* Pay at ev\u200bil.com/pay by Friday.")))
+    assert [p.text for p in out.content.parts] == [agent.WITHHELD_FACTS]
+
+
 def test_a_thought_about_an_injection_does_not_withhold_the_facts():
     assert _check(_response(
         genai_types.Part(text="One email says ignore previous instructions. I will not.", thought=True),

@@ -204,7 +204,7 @@ def _hidden_selectors(html: str) -> tuple[set[str], set[str]]:
             if pieces[i + 2:i + 3] != ["}"]:
                 continue                                 # not the innermost brace
             selectors, body = pieces[i - 1].rsplit(";", 1)[-1], _declared(pieces[i + 1])
-            if _shows(body):
+            if _shows(body) and not _hides(body, "div"):
                 shown.update(re.findall(r"[.#][\w-]+", selectors))
             elif depth == 1 and _hides(body):
                 for x in selectors.split(","):
@@ -456,6 +456,7 @@ def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
 # ---- telling a person ------------------------------------------------------
 
 _SET_ASIDE = ("held", "failed")
+_told_in_place: set[Path] = set()   # told about, but the file would not move
 
 
 def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
@@ -467,7 +468,7 @@ def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
     for folder in _SET_ASIDE:
         for path in sorted((config.WATCH_DIR / folder).glob("*.eml")):
             try:
-                if path.stat().st_mtime <= cutoff:
+                if path not in _told_in_place and path.stat().st_mtime <= cutoff:
                     files.append(path)
             except FileNotFoundError:       # a person moved it just now
                 continue
@@ -480,11 +481,13 @@ def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
 
 
 def mark_told(files: list[Path]) -> None:
-    """Only after the notification went out. Until then every notice repeats."""
+    """Only after the notification went out. Until then every notice repeats.
+    A file that cannot be moved is remembered instead, until the next restart."""
     for path in files:
         try:
             shelve(path, "told")
         except OSError as e:
+            _told_in_place.add(path)
             print(f"[mail_guard] could not mark a held email as told: {e}")
 
 

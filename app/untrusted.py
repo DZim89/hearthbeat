@@ -136,8 +136,10 @@ def canonicalize(text: str, gap: str = "") -> tuple[str, str]:
 
     out = unicodedata.normalize("NFKC", "".join(map(visible_form, text)))
     out = "".join(GAP if c in _BLANKS else c for c in out)  # NFKC can make one
-    out = re.sub(rf"(?<=[^\W_]){GAP}+(?=[^\W_])", lambda _: gap or "", out)
-    return (out if gap == GAP else out.replace(GAP, "")), smuggled
+    # Next to a bracket or a space it means nothing, and must not stay there:
+    # "[" GAP "[" would pass for something other than "[[".
+    out = re.sub(rf"(?<=[^\W_]){GAP}+(?=[^\W_])|({GAP}+)", lambda m: "" if m[1] else gap, out)
+    return out, smuggled
 
 
 def strip_links(text: str) -> str:

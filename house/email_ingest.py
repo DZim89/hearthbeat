@@ -112,6 +112,7 @@ def ingest_waiting(retries: dict[str, tuple[int, float, str]], now: float) -> No
                 continue      # sent mail never goes to failed/: nobody has to read it
             try:
                 mail_guard.shelve(path, "failed")  # a person is told: held_notice()
+                events.emit("school_mail_failed", tries=tries, error=type(e).__name__)
                 retries.pop(str(path), None)
             except OSError as move_error:
                 print(f"[ingest] could not set the mail aside, will retry: {move_error}")
