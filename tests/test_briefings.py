@@ -3,7 +3,7 @@
 import asyncio
 import itertools
 import json
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -56,6 +56,9 @@ def test_a_child_sees_their_own_items(item):
     (_item("The trip fee is due."), "money"),
     (_item("Lunch account: pay by Friday."), "money"),
     (_item("Bring 12 dollars."), "money"),
+    (_item("The court hearing is at 10."), "adult_matter"),
+    (_item("Surgery is at 9.", about=[b.FAMILY]), "adult_matter"),
+    (_item("Dinner is late because of a work conflict."), "adult_matter"),
     (_item(topic="money"), "topic"), (_item(topic="health"), "topic"),
     (_item(topic="adult"), "topic"), (_item(topic="household"), "topic"),
     (_item(topic="new_topic"), "topic"), ({"about": [RILEY], "text": "x"}, "topic"),
@@ -68,6 +71,43 @@ def test_a_child_sees_their_own_items(item):
 def test_everything_else_is_left_out(item, reason):
     assert _why(item) == reason
     assert _why(item, role="teen") == reason       # a teenager gets more items, not more secrets
+
+
+@pytest.mark.parametrize("who", [
+    "P_KID2", "[P_KID2]", "[[p_kid2]]", "[[P-KID2]]", "[[ P_KID2 ]]", "Jordans", "J\u00f3rdan", "Moms", "Dad's",
+    "your stepmom", "your mum", "your sister", "your half-brother", "your aunt", "your cousin", "your parents",
+    "your mother", "your nephew", "your daddy", "your twin",
+])
+def test_other_people_are_caught_however_they_are_written(who):
+    assert _why(_item(f"Practice for {who} is at 9.")) == "names_someone_else"
+
+
+@pytest.mark.parametrize("text", [
+    "Bring \u20ac5.", "Bring 50\u00a2 for milk.", "Bring a buck.", "Bring cash.", "Your lunch is unpaid.",
+    "Your lunch balance is -4.50.", "Your lunch account is overdrawn.", "A deposit is due.", "You owe the library.",
+    "The price went up.", "Tuition is due.", "Send it by Venmo.", "The bill came.",
+])
+def test_money_is_caught_however_it_is_written(text):
+    assert _why(_item(text, topic="school")) == "money"
+
+
+@pytest.mark.parametrize("text", [
+    "Your permission slip needs a parent signature by Friday.", "Have a parent sign your reading log tonight.",
+    "Get your slip signed by a parent or guardian.", "Ask a parent to sign your planner.",
+    "Parent-teacher conferences are Thursday, so school lets out at noon.",
+    "Your science extra credit is due Friday.", "Pay attention to the new bus stop.",
+    "Check for your lunchbox in the lost and found.", "Check to see if your library book is in your bag.",
+    "The food bank drive ends Friday.", "Canned food donations are due Thursday.",
+    "The school fundraiser starts Monday.", "Bill of Rights quiz tomorrow.",
+    "Your math worksheet on money is due.", "Twin Day is Wednesday, so match with a friend.",
+    "Mother's Day card project is due Friday.", "Grandparents Day is Friday at 10.",
+    "Dinner at Grandma's tonight at 5:30.", "Vacuum [[R_LIVING]] after school.", "Tidy the den before dinner.",
+    "Early release at 1:15 PM today.", "Bring your cleats and water bottle.", "Science fair board is due 1/15.",
+    "P.E. today, wear sneakers.", "Basketball is on court 2.", "Do not forget your instrument.",
+    "Riley's recorder is due back.", "Read ch. 4 and 5 tonight.", "Chess club is in room 12.",
+])
+def test_ordinary_school_days_get_through(text):
+    assert _why(_item(text, topic="school")) is None
 
 
 def test_no_child_ever_sees_a_fact_tagged_or_naming_someone_else():
@@ -92,8 +132,19 @@ def test_the_schema_and_the_policy_agree_on_topics():
 def test_text_is_one_line_and_repeats_are_dropped():
     seen, left_out = b.build(RILEY, [_item("Soccer\nat 5."), _item("Soccer at 5."), _item("Pay up.")], ROLES["child"], TMAP)
     assert seen == ["Soccer at 5."] and left_out == {"money": 1}
-    assert len(b.build(RILEY, [_item(f"Item {n}.") for n in range(20)], ROLES["child"], TMAP)[0]) == 5
     assert b.build(RILEY, "not a list", ROLES["child"], TMAP)[0] == []
+    assert _why(_item(topic="house")) == "topic"
+    assert b.why_not(_item(topic="house"), RILEY, {"topics": "school, household"}, TMAP) == "topic"
+
+
+@pytest.mark.parametrize("role, count, size", [("child", 12, 10), ("child", 5, 180), ("teen", 8, 180)])
+def test_facts_are_sent_whole_and_the_rest_are_counted(role, count, size):
+    items = [_item(f"{n}" + "x" * size) for n in range(count)]
+    text, left_out = b._message(b.Member(RILEY, role), ACTION, items, ROLES[role], TMAP)
+    shown = text.count("•")
+    assert 0 < shown < count and left_out == {"no_room": count - shown} and len(text) <= b.MAX_MESSAGE
+    assert text.endswith(f"+{count - shown} more. Ask a grown-up.")
+    assert all(len(line) >= size for line in text.splitlines() if line.startswith("•"))
 
 
 # ---- who is in the family --------------------------------------------------
@@ -132,41 +183,54 @@ def test_a_role_changes_on_its_date(monkeypatch, tmp_path, today, role):
 
 @pytest.fixture()
 def house(monkeypatch, tmp_path):
-    sent = {}
+    sent, events = {}, []
     monkeypatch.setattr(config, "MEMBERS_PATH", ROOT / "fixtures" / "members.fixture.yaml")
     monkeypatch.setattr(config, "PREVIEW_DIR", tmp_path / "previews")
     monkeypatch.setattr(b.ha, "call_service", lambda d, s, data: sent.setdefault(s, []).append(data["message"]))
-    monkeypatch.setattr(b.events, "emit", lambda *a, **k: sent.setdefault("log", []).append(json.dumps(k)))
+    monkeypatch.setattr(b.events, "emit", lambda *a, **k: events.append((a, k)))
     monkeypatch.setattr("app.policy.Policy.in_quiet_hours", lambda self, now: False)
-    return SimpleNamespace(sent=sent, previews=tmp_path / "previews")
+    return SimpleNamespace(sent=sent, events=events, previews=tmp_path / "previews")
 
 
 ACTION = {"action_type": "send_briefing", "entity": DAD, "why": "w",
-          "message": f"Good morning {DAD}. The mortgage is due and {JORDAN} sees the dentist."}
+          "message": f"{JORDAN} sees the dentist and the mortgage is due."}
 PLAN = json.loads(json.loads((ROOT / "fixtures/llm/reviser/001.json").read_text())["content"]["parts"][0]["text"])
+DOC = {"action": ACTION, "items": PLAN["items"], "run_id": "smoke"}
 
 
-def test_the_whole_family_on_the_fixture_day(house):
-    b.deliver(ACTION, DayPlan.model_validate(PLAN).model_dump()["items"], POLICY, TMAP)
-    assert house.sent["hearth_test_mom"] == ["Good morning Casey!\nThe mortgage is due and Jordan sees the dentist."]
+def test_the_whole_family_on_the_fixture_day(house, capsys):
+    b.deliver(DOC, POLICY, TMAP)
+    assert house.sent["hearth_test_mom"] == [
+        "Good morning Casey! Today's briefing for Alex:\nJordan sees the dentist and the mortgage is due."]
     [riley], [jordan] = house.sent["hearth_test_kid1"], house.sent["hearth_test_kid2"]
     assert riley.startswith("Good morning Riley!\n• Soccer") and riley.count("•") == 4 and "Dentist" not in riley
     assert "Dentist" in jordan and "Soccer" not in jordan and "slip" not in jordan
-    assert "hearth_test" not in house.sent                              # the lead already has it
-    assert not any("mortgage" in m.lower() for m in (riley, jordan))
+    assert set(house.sent) == {"hearth_test_mom", "hearth_test_kid1", "hearth_test_kid2"}   # the lead has it already
     assert len(list(house.previews.iterdir())) == 2                      # send is not true: preview only
-    assert not any("Soccer" in line or "Riley" in line for line in house.sent["log"])
+    # Events can leave the house: totals, and nothing about any one person.
+    assert house.events == [(("family_briefed",), {"sent": 3, "preview": 2})]
+    log = capsys.readouterr().out.lower()
+    assert "[[p_kid1]]: sent" in log
+    assert not any(w in log for w in ("soccer", "dentist", "mortgage", "riley", "dinner", "child"))
 
 
 def test_nothing_to_say_sends_nothing(house):
-    b.deliver(ACTION, [], POLICY, TMAP)
-    assert set(house.sent) == {"hearth_test_mom", "log"} and not house.previews.exists()
+    b.deliver({**DOC, "items": None}, POLICY, TMAP)
+    assert set(house.sent) == {"hearth_test_mom"} and not house.previews.exists()
 
 
 def test_nobody_is_woken_in_quiet_hours(house, monkeypatch):
     monkeypatch.setattr("app.policy.Policy.in_quiet_hours", lambda self, now: True)
-    b.deliver(ACTION, PLAN["items"], POLICY, TMAP)
-    assert set(house.sent) == {"log"}
+    b.deliver(DOC, POLICY, TMAP)
+    assert house.sent == {} and house.events[0][1]["quiet_hours"] == 3
+
+
+def test_a_briefing_from_an_older_day_goes_no_further_than_the_lead(house):
+    today = datetime.now(POLICY.tz).date()
+    b.deliver({**DOC, "run_id": f"{today - timedelta(days=1)}"}, POLICY, TMAP)
+    assert house.sent == {}
+    b.deliver({**DOC, "run_id": f"{today}-rerun"}, POLICY, TMAP)
+    assert "hearth_test_kid1" in house.sent
 
 
 def test_one_unreachable_phone_does_not_cost_the_others(house, monkeypatch):
@@ -176,15 +240,18 @@ def test_one_unreachable_phone_does_not_cost_the_others(house, monkeypatch):
         house.sent.setdefault(service, []).append(data["message"])
 
     monkeypatch.setattr(b.ha, "call_service", call)
-    b.deliver(ACTION, PLAN["items"], POLICY, TMAP)
+    b.deliver(DOC, POLICY, TMAP)
     assert "hearth_test_kid1" in house.sent and "hearth_test_kid2" in house.sent
+    assert house.events[0][1]["failed"] == 1
 
 
-def test_a_broken_members_file_briefs_nobody(house, monkeypatch, tmp_path):
+@pytest.mark.parametrize("content", [
+    b"members: [unclosed", b"members: [a, b]", b"[1, 2]", b"just words", "members: {}".encode("utf-16"), b""])
+def test_a_broken_members_file_briefs_nobody_and_never_raises(house, monkeypatch, tmp_path, content):
     bad = tmp_path / "bad.yaml"
-    bad.write_text("members: [unclosed")
+    bad.write_bytes(content)
     monkeypatch.setattr(config, "MEMBERS_PATH", bad)
-    b.deliver(ACTION, PLAN["items"], POLICY, TMAP)
+    b.deliver(DOC, POLICY, TMAP)
     assert house.sent == {}
 
 
@@ -194,34 +261,67 @@ def test_the_poller_briefs_the_family_after_the_lead(house, monkeypatch):
     order, doc = [], MagicMock()
     doc.collection().document().update.side_effect = lambda x: order.append(x["status"])
     monkeypatch.setattr(poller, "db", lambda: doc)
-    monkeypatch.setattr(poller.events, "emit", lambda *a, **k: None)
     monkeypatch.setattr(poller.mail_guard, "held_notice", lambda: ("", []))
     monkeypatch.setattr(poller.ha, "call_service", lambda d, s, data: order.append(s))
-    poller._execute("x", {"action": ACTION, "items": PLAN["items"]}, TMAP)
+    poller._execute("x", DOC, TMAP)
     assert order[:2] == [config.NOTIFY_SERVICE, "done"] and "hearth_test_kid1" in order[2:]
 
 
-def test_the_facts_travel_with_the_lead_briefing_only(monkeypatch):
+# ---- from the plan to the house --------------------------------------------
+
+def _dispatch(monkeypatch, actions, **state):
     from app import dispatcher
 
     docs = MagicMock()
     monkeypatch.setattr(dispatcher, "db", lambda: docs)
     monkeypatch.setattr("app.runcontrol.record_plan", lambda *a: None)
-    actions = [ACTION, {"action_type": "media_pause", "entity": "media_player.family_tv", "why": "w"}]
-    state = {"run_id": "r", "day_plan": {"summary": "s", "briefing_md": "b", "actions": actions, "items": PLAN["items"]}}
-    ctx = SimpleNamespace(session=SimpleNamespace(state=state))
+    state = {"run_id": "r", "day_plan": {
+        "summary": "s", "briefing_md": "b", "actions": actions, "items": PLAN["items"]}, **state}
 
     async def run():
-        async for _ in dispatcher.Dispatcher(name="d")._run_async_impl(ctx):
+        async for _ in dispatcher.Dispatcher(name="d")._run_async_impl(
+                SimpleNamespace(session=SimpleNamespace(state=state))):
             pass
 
     loop = asyncio.new_event_loop()     # leaves the shared loop alone for other tests
     loop.run_until_complete(run())
     loop.close()
-    written = [c.args[0] for c in docs.collection().document().create.call_args_list]
-    assert [("items" in d) for d in written] == [True, False]
+    return ["items" in c.args[0] for c in docs.collection().document().create.call_args_list]
+
+
+PAUSE = {"action_type": "media_pause", "entity": "media_player.family_tv", "why": "w"}
+
+
+def test_the_facts_travel_once_with_the_lead_briefing(monkeypatch):
+    actions = [PAUSE, ACTION, {**ACTION, "message": "Again."}]
+    assert _dispatch(monkeypatch, actions, policy_approved=True) == [False, True, False]
+
+
+@pytest.mark.parametrize("state", [{}, {"policy_approved": False}, {"policy_approved": "yes"}])
+def test_facts_the_critic_did_not_pass_never_leave(monkeypatch, state):
+    assert _dispatch(monkeypatch, [ACTION], **state) == [False]          # the lead's briefing still goes
+
+
+@pytest.mark.parametrize("bad", [
+    None, "text", {"a": 1}, [None], [_item(topic="reminder")], [{**_item(), "about": RILEY}], [{"text": "x"}]])
+def test_a_badly_written_fact_does_not_cost_the_plan(bad):
+    good = [_item()] if isinstance(bad, list) else []
+    items = bad + good if isinstance(bad, list) else bad
+    plan = DayPlan.model_validate({"summary": "s", "briefing_md": "b", "items": items})
+    assert [i.model_dump() for i in plan.items] == good
+
+
+@pytest.mark.parametrize("change, kept", [
+    ({}, True), ({"plan_hash": "other"}, False), ({"policy_findings": [{"rule": "x"}]}, False),
+    ({"critique": {"grade": "fail", "plan_hash": "h"}}, False), ({"critique": None}, False)])
+def test_a_plan_the_critic_passed_is_not_rewritten(change, kept):
+    from app.agent import keeps_a_passed_plan
+
+    state = {"day_plan": PLAN, "plan_hash": "h", "critique": {"grade": "pass", "plan_hash": "h"}, **change}
+    answer = keeps_a_passed_plan(SimpleNamespace(state=state))
+    assert (json.loads(answer.parts[0].text) == PLAN) if kept else answer is None
 
 
 def test_real_family_roles_are_never_committed():
-    ignored = (ROOT / ".gitignore").read_text() + (ROOT / ".dockerignore").read_text()
-    assert ignored.count("config/members.local.yaml") == 2
+    for name in (".gitignore", ".dockerignore", ".gcloudignore"):
+        assert "config/members.local.yaml" in (ROOT / name).read_text().splitlines()

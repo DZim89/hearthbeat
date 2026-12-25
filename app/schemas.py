@@ -4,9 +4,9 @@ house-side before anything reaches this pipeline."""
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 ActionType = Literal[
     "media_pause",            # pause a kid-facing media player
@@ -46,6 +46,18 @@ class DayPlan(BaseModel):
     actions: list[PlannedAction] = Field(default_factory=list)
     items: list[BriefItem] = Field(
         default_factory=list, description="Today's facts one at a time, for each member's own briefing")
+
+    @field_validator("items", mode="before")
+    @classmethod
+    def _drop_bad_items(cls, value: Any) -> list[Any]:
+        """One badly written fact must not cost the household its whole plan."""
+        good = []
+        for item in value if isinstance(value, list) else []:
+            try:
+                good.append(BriefItem.model_validate(item))
+            except ValidationError:
+                continue
+        return good
 
 
 class Critique(BaseModel):

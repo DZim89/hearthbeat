@@ -8,8 +8,9 @@ A child gets only their own items.
 
 1. The planner writes today's facts one at a time. Each says who it is about and
    what kind of fact it is (`school`, `money`, `health` and so on).
-2. The facts travel with the household lead's briefing.
-3. The house picks, in plain code, what each person may see (`house/briefings.py`).
+2. The critic checks who each fact is about. If it does not pass the plan, no facts
+   leave the cloud, and only the adults are briefed that day.
+3. The facts travel with the household lead's briefing. The house picks, in plain code, what each person may see (`house/briefings.py`).
    Roles stay in a file on the house machine, so the cloud never learns who is a
    child or how old anyone is.
 
@@ -18,12 +19,15 @@ A child sees a fact only if **all** of these hold:
 - its topic is on the list for that role in `config/policy.yaml`
 - it is about that child alone, or about the whole family
 - its text names nobody else, whether as a token, a written-out name or a word like "brother"
-- it says nothing about money
+- it says nothing about money, or about adult matters like court or surgery
 - it carries no link and nothing that reads like an instruction to an AI
 
-What fails stays in the adults' briefing. The log records how many facts were
-left out and which check stopped them, never the facts. If nothing is left, no
-message is sent. A briefing that comes due in quiet hours is not sent later.
+What fails stays in the adults' briefing. The log on the house machine records how
+many facts were left out and which check stopped them, never the facts. The event
+that may reach the cloud holds totals only. A fact is shown whole or not at all, and
+"+2 more. Ask a grown-up." says when some did not fit. If nothing is left, no
+message is sent. A briefing that comes due in quiet hours is not sent later,
+and one left over from an older day goes to the lead only.
 
 ## Turning it on
 
@@ -41,4 +45,6 @@ a sixteenth birthday.
   child's dentist visit as another's and writes no name, the wrong child sees it.
   The critic is told to look for this, and previews are there to catch it.
 - Word lists miss things. "Bring twenty for the trip" does not read as money.
+  They also stop some harmless facts, like "Your cousin's party is at 2". Those stay
+  in the adults' briefing.
 - Anyone who can open Mission Control sees the full briefing in token form.

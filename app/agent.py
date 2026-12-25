@@ -15,6 +15,7 @@ have one parent).
 
 from __future__ import annotations
 
+import json
 import os
 
 import yaml
@@ -202,8 +203,8 @@ def make_planner() -> Agent:
             "4. items: today's and tomorrow's facts one at a time. The house builds "
             "each family member's own briefing from them, so a fact with the wrong "
             "`about` reaches the wrong person. When a fact concerns two people, write "
-            "one item for each of them. Speak to that person, name nobody else, and leave amounts of money out unless the "
-            "topic is money.\n\n" + TOKEN_RULES
+            "one item for each of them. Speak to that person, name nobody else, and "
+            "leave money out unless the topic is money. Most urgent first.\n\n" + TOKEN_RULES
             + "\n\n" + OUTSIDE_TEXT_RULES
         ),
         include_contents="none",
@@ -240,6 +241,23 @@ def make_critic() -> Agent:
     )
 
 
+def keeps_a_passed_plan(callback_context) -> genai_types.Content | None:
+    """Answer for the reviser with the same plan when the critic passed it. A
+    rewrite that changes one word would no longer be the plan that was passed."""
+    state = callback_context.state
+    critique = state.get("critique")
+    if hasattr(critique, "model_dump"):
+        critique = critique.model_dump()
+    if (
+        isinstance(critique, dict)
+        and critique.get("grade") == "pass"
+        and critique.get("plan_hash") == state.get("plan_hash")
+        and not state.get("policy_findings")
+    ):
+        return genai_types.Content(role="model", parts=[genai_types.Part(text=json.dumps(state["day_plan"]))])
+    return None
+
+
 def make_reviser() -> Agent:
     return Agent(
         name="reviser",
@@ -258,6 +276,7 @@ def make_reviser() -> Agent:
             + TOKEN_RULES + "\n\n" + OUTSIDE_TEXT_RULES
         ),
         include_contents="none",
+        before_agent_callback=keeps_a_passed_plan,
         before_model_callback=reads_state_only,
         output_schema=DayPlan,
         output_key="day_plan",
