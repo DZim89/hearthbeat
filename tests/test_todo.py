@@ -106,6 +106,15 @@ def test_done_and_undo(home):
     assert home.TODO[0]["status"] == "needs_action" and len(todo.buttons(TMAP, TODAY)) == 1
 
 
+def test_the_same_words_on_two_days_are_not_mixed_up(home):
+    log = "Your reading log is due."
+    assert todo.add_new([_item(log), _item(log, due="2027-03-11"), _item(log, due="2027-03-18")], TMAP, TODAY) == 3
+    [button] = todo.buttons(TMAP, TODAY)
+    todo.answer(button["action"], TMAP)
+    assert [(i["due"], i["status"]) for i in home.TODO] == [
+        ("2027-03-04", "completed"), ("2027-03-11", "needs_action"), ("2027-03-18", "needs_action")]
+
+
 def test_buttons_are_for_what_is_due_soonest_and_fit(home):
     items = [_item(f"{w} form is due.", due=d) for w, d in [
         ("Band", "2027-03-04"), ("Camp", "2027-03-03"), ("Lunch", "2027-03-04"), ("Photo", "2027-03-04"),

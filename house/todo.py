@@ -202,9 +202,10 @@ def _find_uids(rows: list[dict[str, Any]], tmap: scrub.TokenMap) -> list[dict[st
     items = ha.get_todo_items(config.TODO_ENTITY)[::-1]
     for row in rows:
         if not row["uid"]:
-            title = _title(row, tmap)
+            ours = (_title(row, tmap), row["due"])
             row["uid"] = next(
-                (i["uid"] for i in items if i.get("summary") == title and i.get("uid") not in known), "") or ""
+                (i["uid"] for i in items
+                 if (i.get("summary"), (i.get("due") or "")[:10]) == ours and i.get("uid") not in known), "") or ""
             known.add(row["uid"])
     return [r for r in rows if r["uid"]]
 
