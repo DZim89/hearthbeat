@@ -372,6 +372,7 @@ def _look_ahead(tmap: scrub.TokenMap) -> None:
 def cycle() -> None:
     """One round. A second poller on this machine waits its turn, so it can
     neither count a tap twice nor clear one that it has not read."""
+    config.refuse_save_only()
     with locked(config.POLLER_LOCK):
         _cycle()
 

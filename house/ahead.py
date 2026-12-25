@@ -401,6 +401,19 @@ def _message(cfg: dict[str, Any], seen: Ahead, state: dict[str, Any], tmap: scru
     return [textwrap.shorten(line, MAX_LINE, placeholder="…") for line in lines], buttons
 
 
+def _notification(lines: list[str], buttons: list[dict[str, str]]) -> dict[str, Any]:
+    return {"title": "hearthbeat · tomorrow", "message": "\n".join(f"• {line}" for line in lines),
+            **({"data": {"actions": buttons}} if buttons else {})}
+
+
+def preview(policy: Policy, tmap: scrub.TokenMap) -> dict[str, Any] | None:
+    """Tonight's message as it stands now, at any hour and as if nothing had been
+    told before. Changes nothing. None if there is nothing to say."""
+    now, cfg = datetime.now(policy.tz), load_config()
+    lines, buttons = _message(cfg, read(cfg, now), {"told": {}, "extremes": {}}, tmap, now.date())
+    return _notification(lines, buttons) if lines else None
+
+
 def tonight(policy: Policy, tmap: scrub.TokenMap) -> str:
     """Once each evening, tell the lead what tomorrow needs. Says nothing when
     there is nothing. Called on every poller round; returns what it did."""
@@ -420,9 +433,7 @@ def tonight(policy: Policy, tmap: scrub.TokenMap) -> str:
     if not lines:
         return "nothing_to_say"
     try:
-        ha.call_service("notify", config.NOTIFY_SERVICE, {
-            "title": "hearthbeat · tomorrow", "message": "\n".join(f"• {line}" for line in lines),
-            **({"data": {"actions": buttons}} if buttons else {})})
+        ha.call_service("notify", config.NOTIFY_SERVICE, _notification(lines, buttons))
     except httpx.HTTPError as e:
         refused = isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500
         if refused or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):

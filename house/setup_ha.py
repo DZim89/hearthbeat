@@ -10,8 +10,6 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timedelta
 
-import httpx
-
 from house import config, ha
 
 AUTOMATION_ID = "hearthbeat_approval_bridge"
@@ -55,14 +53,7 @@ def verify() -> bool:
 
 
 def install_bridge() -> None:
-    r = httpx.post(
-        f"{config.HA_URL}/api/config/automation/config/{AUTOMATION_ID}",
-        headers={"Authorization": f"Bearer {config.HA_TOKEN}"},
-        json=AUTOMATION,
-        timeout=20,
-    )
-    r.raise_for_status()
-    print(f"  approval-bridge automation installed ({r.json()})")
+    print(f"  approval-bridge automation installed ({ha.install_automation(AUTOMATION_ID, AUTOMATION)})")
 
 
 def seed_calendar() -> None:
@@ -100,6 +91,8 @@ def main() -> None:
         sys.exit("prerequisites missing — do the two HA UI acts first")
     if "--verify" in sys.argv:
         return
+    if config.SAVE_ONLY:
+        sys.exit("SAVE_ONLY is on, so nothing was installed")
     print("[setup_ha] installing approval bridge:")
     install_bridge()
     print("[setup_ha] seeding the disclosed demo collision:")

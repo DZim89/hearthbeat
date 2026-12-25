@@ -22,6 +22,16 @@ SIMULATED = os.environ.get("SIMULATED_HOME") == "1"
 HOSTNAME = socket.gethostname()
 
 
+def is_yes(value: str | None) -> bool:
+    """Anything that is not clearly a no counts, so a typo does not start sending."""
+    return (value or "").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+# On: read Home Assistant, but write to SAVED_DIR what would have been sent (docs/SAVE_ONLY.md).
+SAVE_ONLY = is_yes(os.environ.get("SAVE_ONLY"))
+SAVED_DIR = Path(os.environ.get("SAVED_DIR", REPO_ROOT / "data" / "saved"))
+
+
 def _from_vault(key: str) -> str:
     """Operator-machine fallback: the local agent vault (never in the repo)."""
     path = Path(
@@ -102,3 +112,10 @@ GEMMA_NUM_CTX = int(os.environ.get("GEMMA_NUM_CTX", "8192"))
 QWEN_BASE = os.environ.get("QWEN_BASE", "http://127.0.0.1:8000/v1")
 QWEN_MODEL = os.environ.get("QWEN_MODEL", "qwen2.5-7b")
 GATEWAY_TIMEOUT_S = int(os.environ.get("GATEWAY_TIMEOUT_S", "240"))
+
+
+def refuse_save_only() -> None:
+    """The poller tells the cloud that a message is done. With SAVE_ONLY on nobody
+    got it, so in a real house it does not run at all."""
+    if SAVE_ONLY and not SIMULATED:
+        raise SystemExit("SAVE_ONLY is on, so nothing would be sent. To look at the house: python -m house.look")
