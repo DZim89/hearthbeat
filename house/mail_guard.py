@@ -171,8 +171,10 @@ def _tiny_font(d: dict[str, str]) -> bool | None:
     value = d.get("font-size", d.get("font", ""))
     if not value or value in _AS_AROUND:
         return None
-    if "(" in value or "font-size" in d and not _SIZE.fullmatch(value):
-        return False                     # calc(), "1px oops": not certain
+    # A size stands alone, and "font" needs a family after it, or the rule is void.
+    certain = _SIZE.fullmatch(value) if "font-size" in d else re.search(r" [\"']?[^\W\d]\S*$", value)
+    if "(" in value or not certain:
+        return False
     for m in _SIZE.finditer(value.replace("/", " / ")):
         size, unit = float(m[1]), m[2]
         if unit or not size:             # skips the weight in "font: 700 16px"
