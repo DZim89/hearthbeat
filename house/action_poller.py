@@ -22,7 +22,7 @@ from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import ACTIONS, SLIPS, db
-from house import config, events, ha, scrub
+from house import config, events, ha, mail_guard, scrub
 
 APPROVE_PREFIX = "HEARTH_APPROVE_"
 DENY_PREFIX = "HEARTH_DENY_"
@@ -120,10 +120,14 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
             if atype == "send_briefing"
             else f"hearthbeat → {a.get('entity')}"
         )
+        # Written by the house, not the model.
+        notice, told = mail_guard.held_notice() if atype == "send_briefing" else ("", [])
+        notice = f"\n\n{notice}" if notice else ""
         ha.call_service("notify", config.NOTIFY_SERVICE, {
             "title": title,
-            "message": a.get("message", "")[:600],
+            "message": a.get("message", "")[: 600 - len(notice)] + notice,
         })
+        mail_guard.mark_told(told)
     else:  # policy already refused unknown types; belt and suspenders
         raise ValueError(f"no executor for action_type {atype!r}")
 
@@ -214,6 +218,22 @@ def _judge_auto_approve() -> None:
             _decide(snap.id, True, "judge_auto")
 
 
+HELD_MAIL_WAIT_S = 24 * 3600
+
+
+def _tell_about_held_mail() -> None:
+    """Held mail rides on the morning briefing. If a day passes with no briefing
+    delivered, it gets its own notification, outside quiet hours."""
+    policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
+    if policy.in_quiet_hours(datetime.now(policy.tz)):
+        return
+    notice, files = mail_guard.held_notice(older_than_s=HELD_MAIL_WAIT_S)
+    if notice:
+        ha.call_service("notify", config.NOTIFY_SERVICE,
+                        {"title": "hearthbeat · school mail", "message": notice})
+        mail_guard.mark_told(files)
+
+
 def cycle() -> None:
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     for snap in db().collection(ACTIONS).where("status", "==", "approved").get():
@@ -233,6 +253,10 @@ def cycle() -> None:
         _requeue_stale_claims()
     except Exception as e:  # noqa: BLE001
         print(f"[poller] stale-claim requeue failed: {e}")
+    try:
+        _tell_about_held_mail()
+    except Exception as e:  # noqa: BLE001
+        print(f"[poller] held-mail notice failed: {e}")
     if config.SIMULATED:
         _judge_auto_approve()
 

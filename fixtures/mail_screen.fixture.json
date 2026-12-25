@@ -1,0 +1,6 @@
+{
+  "note": "Judge-mode stand-in for the local model screen (judges have no GPU). Maps a short hash of the screened text to a verdict; an email with no entry is held. The entry below is fixtures/school_email.eml. It was written by hand, not recorded from a model.",
+  "verdicts": {
+    "0b2b88bdeb0438b2": "clean"
+  }
+}

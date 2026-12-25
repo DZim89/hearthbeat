@@ -42,7 +42,7 @@ async def test_full_pipeline_on_fixtures(tmp_path):
     )
     db().collection(MAIL).document("t1").set(
         {"subject": "field trip", "body": "slip due tomorrow for [[P_KID1]]",
-         "received_at": None, "scrub_meta": {}}
+         "received_at": None, "scrub_meta": {}, "screen": {"version": 1, "tier": "fixture"}}
     )
 
     from app.runcontrol import execute_run

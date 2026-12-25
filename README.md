@@ -39,6 +39,8 @@ mode**, not a 90-second startup.
 
 1. The house mirrors a (fixture) home into the Firestore **emulator** and the
    school email is ingested through the double-scrub privacy gateway.
+   A second fixture email carries a planted prompt injection. The
+   [mail boundary](docs/MAIL_BOUNDARY.md) holds it in the house.
 2. The kickoff container fires the pipeline — honestly labeled
    `trigger_source: manual`. `POST /run` authenticates the configured invoker
    principal via OIDC; Scheduler history and timing corroborate cron origin
@@ -211,6 +213,9 @@ docs/       architecture, demo runbook, the HA automation
   responses replay from recordings made during real runs (`JUDGE_LLM=live`
   uses your `GEMINI_API_KEY` instead). Gemma's findings for the fixture email
   are the recorded spans from the real house run.
+- **The judge-mode mail verdict is hand-written.** The local model screen has no
+  recording yet, so `fixtures/mail_screen.fixture.json` marks the one ordinary
+  fixture email as clean. Any other email is held. The fixed rules run for real.
 - **The calendar conflict in the demo video was seeded** (soccer practice vs.
   dinner at Grandma's) so the story is legible on camera. The detection,
   planning, refusal, approval, and calendar write are all real and live.

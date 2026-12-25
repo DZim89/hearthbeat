@@ -1,5 +1,7 @@
 """Watched-folder school-email ingest. Drop a real .eml into data/school_inbox/
-and it goes: parse -> deep_scrub (map + local Gemma + map) -> Firestore.
+and it goes: parse -> mail_guard (rules + local model) -> deep_scrub (map +
+local Gemma + map) -> Firestore. An email the guard holds stops here: the file
+moves to held/ and nothing it says leaves the house.
 This is the beat where Gemma is load-bearing: it catches the PII the family
 map cannot know (a teacher's name, a phone number)."""
 
@@ -14,33 +16,37 @@ from pathlib import Path
 from google.cloud import firestore
 
 from app.stores import MAIL, db
-from house import config, events
+from house import config, events, mail_guard, scrub
 from house.privacy_gateway import deep_scrub
-
-
-def _body_text(msg) -> str:
-    body = msg.get_body(preferencelist=("plain", "html"))
-    if body is None:
-        return ""
-    content = body.get_content()
-    return content if isinstance(content, str) else str(content)
 
 
 def ingest_file(path: Path) -> None:
     raw = path.read_bytes()
     msg = BytesParser(policy=email_policy.default).parsebytes(raw)
-    subject = str(msg.get("subject", ""))
-    body = _body_text(msg)[:6000]
-
-    scrub_subject = deep_scrub(subject)
-    scrub_body = deep_scrub(body)
-
     doc_id = hashlib.sha256(raw).hexdigest()[:16]
+
+    # Raises when no local model gives a usable verdict: the file stays put and
+    # is retried, exactly like an unusable PII pass.
+    known_tokens = scrub.load_map(config.TOKEN_MAP_PATH).tokens()
+    screened = mail_guard.screen(mail_guard.read_mail(msg), known_tokens)
+    if screened.held:
+        mail_guard.shelve(path, "held")
+        events.emit(
+            "school_mail_held", doc_id=doc_id, reasons=screened.reasons,
+            screen_tier=screened.tier,
+        )
+        print(f"[ingest] mail {doc_id} HELD for a person: {', '.join(screened.reasons)}")
+        return
+
+    scrub_subject = deep_scrub(screened.subject)
+    scrub_body = deep_scrub(screened.body)
+
     db().collection(MAIL).document(doc_id).set(
         {
             "subject": scrub_subject.text,
             "body": scrub_body.text,
             "received_at": firestore.SERVER_TIMESTAMP,
+            "screen": {"version": mail_guard.GUARD_VERSION, "tier": screened.tier},
             "scrub_meta": {
                 "map_hits": scrub_subject.map_hits + scrub_body.map_hits,
                 "model_spans": scrub_subject.model_spans + scrub_body.model_spans,
@@ -54,36 +60,50 @@ def ingest_file(path: Path) -> None:
         map_hits=scrub_subject.map_hits + scrub_body.map_hits,
         model_spans=scrub_subject.model_spans + scrub_body.model_spans,
         privacy_tier=scrub_body.tier,
+        screen_tier=screened.tier,
     )
-    processed = path.parent / "processed"
-    processed.mkdir(exist_ok=True)
-    dst = processed / path.name
-    dst.unlink(missing_ok=True)  # 9p/NTFS can refuse rename-over-existing
-    path.rename(dst)
+    mail_guard.shelve(path, "processed")
     print(
         f"[ingest] {path.name}: map_hits={scrub_body.map_hits + scrub_subject.map_hits} "
         f"gemma_spans={scrub_body.model_spans + scrub_subject.model_spans} tier={scrub_body.tier}"
     )
 
 
+MAX_TRIES = 10  # with the waits below, about 40 minutes: a model restart is shorter
+
+
+def _wait_after(tries: int) -> float:
+    return min(10 * 2 ** (tries - 1), 600)
+
+
+def ingest_waiting(retries: dict[str, tuple[int, float]], now: float) -> None:
+    """One pass over the folder. `retries` maps a path to (tries, not before)."""
+    for path in sorted(config.WATCH_DIR.glob("*.eml")):
+        tries, not_before = retries.get(str(path), (0, 0.0))
+        if now < not_before:
+            continue
+        try:
+            ingest_file(path)
+            retries.pop(str(path), None)
+        except Exception as e:  # noqa: BLE001
+            tries += 1
+            retries[str(path)] = (tries, now + _wait_after(tries))
+            print(f"[ingest] a mail failed (try {tries}/{MAX_TRIES}): {type(e).__name__}: {e}")
+            if tries < MAX_TRIES:
+                continue
+            try:
+                mail_guard.shelve(path, "failed")  # a person is told: held_notice()
+                retries.pop(str(path), None)
+            except OSError as move_error:
+                print(f"[ingest] could not set the mail aside, will retry: {move_error}")
+
+
 def main() -> None:
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     print(f"[ingest] watching {config.WATCH_DIR}")
-    retries: dict[str, int] = {}
+    retries: dict[str, tuple[int, float]] = {}
     while True:
-        for path in sorted(config.WATCH_DIR.glob("*.eml")):
-            try:
-                ingest_file(path)
-                retries.pop(str(path), None)
-            except Exception as e:  # noqa: BLE001
-                n = retries.get(str(path), 0) + 1
-                retries[str(path)] = n
-                print(f"[ingest] {path.name} failed (attempt {n}/5): {e}")
-                if n >= 5:  # transient Gemma/Firestore blips get retried, not dropped
-                    failed = path.parent / "failed"
-                    failed.mkdir(exist_ok=True)
-                    path.rename(failed / path.name)
-                    retries.pop(str(path), None)
+        ingest_waiting(retries, time.monotonic())
         time.sleep(10)
 
 

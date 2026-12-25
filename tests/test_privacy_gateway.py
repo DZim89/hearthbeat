@@ -77,6 +77,9 @@ def test_both_invalid_blocks_ingest_write(monkeypatch, tmp_path):
     eml.write_bytes(b"From: a@b.c\nSubject: hi\n\nbody text\n")
     recorder = _RecorderDB()
     monkeypatch.setattr(email_ingest, "db", lambda: recorder)
+    monkeypatch.setattr(email_ingest.config, "TOKEN_MAP_PATH",
+                        email_ingest.config.REPO_ROOT / "fixtures" / "token_map.fixture.json")
+    monkeypatch.setattr(email_ingest.mail_guard, "model_verdict", lambda t: ("clean", "gemma"))
     monkeypatch.setattr(
         email_ingest, "deep_scrub",
         lambda t: (_ for _ in ()).throw(pg.SpanParseError("both tiers invalid")),

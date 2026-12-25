@@ -15,6 +15,10 @@ daily_budget_cents: 50        # observed-spend threshold: past this the policy
                               # layer denies further action plans (NOT a billing cap)
 max_actions_per_run: 6
 
+# No action may carry a web link in its title, message or reason. Hearthbeat
+# strips links from school mail; people open the original email for those.
+forbid_links: true
+
 actions:
   media_pause:
     ha_domain: media_player
