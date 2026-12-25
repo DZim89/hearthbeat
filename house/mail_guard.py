@@ -121,6 +121,11 @@ def _no_comments(css: str) -> str:
     return first + "".join(part.partition("*/")[2] for part in rest)
 
 
+# A short form also sets the long forms before it. "all" sets everything.
+_ALSO_SETS = {"font": ("font-size",), "margin": ("margin-left",), "inset": ("left", "top", "right"),
+              "overflow": ("overflow-x", "overflow-y")}
+
+
 def _declared(css: str) -> dict[str, str]:
     """The value that wins for each property: the last, !important ones first."""
     out: dict[str, str] = {}
@@ -132,6 +137,9 @@ def _declared(css: str) -> dict[str, str]:
             important.add(name)
         elif mark or name in important:      # "0 !imp" is ignored by a browser too
             continue
+        for other in tuple(out) if name == "all" else _ALSO_SETS.get(name, ()):
+            if mark or other not in important:
+                out.pop(other, None)
         out[name] = " ".join(value.split())
     return out
 
@@ -156,7 +164,9 @@ def _hides(d: dict[str, str], tag: str = "span") -> bool:
     return (
         d.get("display") == "none"
         or zero("opacity")
-        or clipped and any(map(zero, ("height", "width", "max-height", "max-width")))
+        or clipped and any(
+            (zero(x) or zero("max-" + x)) and "min-" + x not in d for x in ("height", "width")
+        )
         or any(_FAR_OFF.match(d.get(x, "")) for x in offsets)
         or "scale(0)" in d.get("transform", "")
         or d.get("position") in ("absolute", "fixed") and bool(_EMPTY_CLIP.fullmatch(d.get("clip", "")))

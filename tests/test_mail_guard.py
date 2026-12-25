@@ -243,7 +243,10 @@ def test_text_a_reader_can_see_is_not_dropped(css, element):
     "visibility:initial", "visibility:unset", "color:revert", "font-size:calc(16px + 1px)",
     "font-size:var(--x, 0px)", "font-size:unset", "font-size:1px invalid", "font-size:0 !imp",
     "display:none !imp", "font:1px", "font:0/0", "font:bogus 1px Arial",
-    "font:1px/oops Arial", "font-size:clamp(0px, 2vw, 20px)",
+    "font:1px/oops Arial", "font-size:0;font:16px Arial",
+    "margin-left:-9999px;margin:0", "display:none;all:unset", "display:block;overflow:hidden;width:0;min-width:100%",
+    "position:absolute;left:-9999px;inset:0", "display:block;height:0;min-height:40px;overflow:hidden",
+    "font-size:clamp(0px, 2vw, 20px)",
     "position:relative;clip:rect(0,0,0,0)", "display:block !important;display:none",
     "mso-hide:all", "display:none;display:block", "font-size:1em", "width:100px;overflow:hidden",
 ])
@@ -254,6 +257,7 @@ def test_ordinary_styles_do_not_lose_a_deadline(style):
 
 @pytest.mark.parametrize("style", [
     "font-size:0", "font:0/0 a", "font:1px 'Arial'", "font:italic 700 0/1.5 Arial, sans-serif",
+    "font:16px Arial;font-size:0", "font-size:0 !important;font:16px Arial", "margin:0;margin-left:-9999px",
     "font-size: 0.0px", "font-size:1px", "font-size:.5pt",
     "max-height:0;overflow:hidden", "opacity:0", "visibility: hidden !important", "text-indent:-9999px",
     "display:block;display:none", "display:none/* unclosed",
