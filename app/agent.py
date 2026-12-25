@@ -107,7 +107,8 @@ def reads_state_only(callback_context, llm_request):
 
 GATHERED_FACTS = (
     "GATHERED FACTS\nDate of this run: {run_date}\nHome: {home_state}\nCalendar: {calendar}\n"
-    "School mail: {school_mail}\nPresence/energy: {energy}"
+    "School mail: {school_mail}\nPresence/energy: {energy}\n"
+    "Earlier to-dos: {to_do}"
 )
 
 
@@ -153,8 +154,7 @@ def make_gatherers() -> ParallelAgent:
             _gatherer(
                 "calendar_gatherer",
                 read_family_calendar,
-                "today's and tomorrow's events, flagging any TIME CONFLICTS explicitly, and "
-                "each to-do word for word with whether it is open or done",
+                "today's and tomorrow's events, flagging any TIME CONFLICTS explicitly",
             ),
             _gatherer(
                 "school_mail_gatherer",
@@ -206,8 +206,8 @@ def make_planner() -> Agent:
             "`about` reaches the wrong person. When a fact concerns two people, write "
             "one item for each of them. Speak to that person, name nobody else, and "
             "leave money out unless the topic is money. Most urgent first. Set to_do and "
-            "due when somebody has to act. Calendar facts say which earlier to-dos are "
-            "done: leave those out of the briefing and the items.\n\n" + TOKEN_RULES
+            "due when somebody has to act. Leave earlier to-dos that are done out of the "
+            "briefing and the items, and word one that is still open the same way.\n\n" + TOKEN_RULES
             + "\n\n" + OUTSIDE_TEXT_RULES
         ),
         include_contents="none",

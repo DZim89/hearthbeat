@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -77,6 +77,8 @@ async def call_service(domain: str, service: str, request: Request) -> Any:
     elif domain == "notify":
         print(f"[ha-sim] 📱 NOTIFICATION → {service}: {data.get('title')} | {data.get('message')}")
     elif domain == "todo" and service == "get_items":
+        if "return_response" not in request.query_params:       # as the real one does
+            raise HTTPException(400, "Service call requires responses but caller did not ask for responses")
         items = [i for i in TODO if i["status"] in data.get("status", ["needs_action"])]
         return {"changed_states": [], "service_response": {data.get("entity_id", ""): {"items": items}}}
     elif domain == "todo" and service == "add_item":

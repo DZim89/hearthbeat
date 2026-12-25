@@ -27,6 +27,7 @@ from app.agent import STAGE_AGENTS, STAGE_ORDER, build_pipeline
 from app.ledger import LedgerPlugin
 from app.policy import load_policy
 from app.stores import RUNS, db
+from app.tools import earlier_to_dos
 
 HEARTBEAT_STALE_SECONDS = int(os.environ.get("HEARTBEAT_STALE_SECONDS", "600"))
 
@@ -211,6 +212,7 @@ async def execute_run(
         seed: dict[str, Any] = {
             "run_id": run_id,
             "run_date": run_date(run_id),  # later agents do not see the run message
+            "to_do": earlier_to_dos(),
             "trigger_source": trigger_source,
             "red_team": red_team,
         }

@@ -186,12 +186,14 @@ def _update_to_do_list(doc: dict, tmap: scrub.TokenMap, now: datetime) -> list[d
     if not todo.is_on() or not briefings.is_todays(str(doc.get("run_id", "")), today):
         return []
     try:
-        doc["items"] = todo.without_done(doc.get("items"), today)
-        added = todo.add_new(doc["items"], tmap, today)
-        events.emit("to_do_updated", added=added)
+        doc["items"] = todo.without_done(doc.get("items"), tmap, today)
+        try:
+            events.emit("to_do_updated", added=todo.add_new(doc["items"], tmap, today))
+        except Exception as e:  # noqa: BLE001
+            print(f"[poller] nothing new on the to-do list: {type(e).__name__}")
         return todo.buttons(tmap, today)
     except Exception as e:  # noqa: BLE001
-        print(f"[poller] to-do list not updated: {type(e).__name__}: {e}")
+        print(f"[poller] to-do list not updated: {type(e).__name__}")
         return []
 
 
@@ -286,11 +288,14 @@ def _answer_about_trust(tap: str) -> None:
 def _answer_about_to_do(tap: str) -> None:
     try:
         said = todo.answer(tap, scrub.load_map(config.TOKEN_MAP_PATH)) if todo.is_on() else None
-    except (httpx.HTTPStatusError, ValueError, KeyError) as e:      # trying again would block other taps
+    except Exception as e:  # noqa: BLE001   (trying again would block the taps behind it)
         print(f"[poller] to-do tap failed: {type(e).__name__}")
         said = {"title": "hearthbeat", "message": "I couldn't change that. Please cross it out on the list itself."}
     if said:
-        ha.call_service("notify", config.NOTIFY_SERVICE, said)
+        try:
+            ha.call_service("notify", config.NOTIFY_SERVICE, said)
+        except httpx.HTTPError as e:                    # done is done, so do not do it again
+            print(f"[poller] could not confirm a to-do tap: {type(e).__name__}")
 
 
 def _check_approval_helper() -> bool:

@@ -82,8 +82,11 @@ def build_snapshot() -> dict[str, Any]:
         "calendar": calendar,
     }
     if todo.is_on():
-        try:
-            snapshot["to_do"] = todo.for_cloud(datetime.now().astimezone().date())
+        try:        # checked by itself, so that one bad item cannot hold back the rest
+            to_do = scrub.apply_map(json.dumps(todo.for_cloud(datetime.now().astimezone().date()),
+                                               ensure_ascii=False), tmap)[0]
+            scrub.assert_clean(to_do, tmap)
+            snapshot["to_do"] = json.loads(to_do)
         except Exception as e:  # noqa: BLE001
             print(f"[mirror] to-do list not read: {type(e).__name__}")
     # Scrub the WHOLE serialized snapshot (names hide in friendly_names and

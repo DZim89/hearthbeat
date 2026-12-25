@@ -30,10 +30,14 @@ Create a Local to-do list in Home Assistant, then set `TODO_ENTITY` in the house
 
 ## What this does not do
 
-- Two facts count as the same thing if they are about the same person, share most
-  of their words, and have the same due date, or come within a week of each other
-  when a date is missing. That can be wrong both ways: a thing can be listed twice,
-  or a second, similar thing can be missed. It is still in the briefing text.
+- Whether two sentences ask for the same thing is decided by comparing words, person
+  and due date. It is strict, so a thing that is worded very differently the next day is
+  listed again. A repeated reminder is better than a lost one. Two things that differ in
+  one word of many can still be taken for one.
+- A done thing without a due date stays quiet for three days. After that it can come
+  back, because things like "pack your trombone" do.
+- The briefing waits up to about a minute for a slow Home Assistant. At most ten new
+  things go on the list each morning.
 - The lead's briefing is written by a model that is told what is done. It can still
   mention it.
 - Only crossing out can be undone. A sent message, a paused TV and a calendar entry
