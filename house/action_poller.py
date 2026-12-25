@@ -22,7 +22,7 @@ from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import ACTIONS, SLIPS, db
-from house import briefings, config, events, ha, mail_guard, scrub
+from house import briefings, config, events, ha, mail_guard, scrub, trust
 
 APPROVE_PREFIX = "HEARTH_APPROVE_"
 DENY_PREFIX = "HEARTH_DENY_"
@@ -79,26 +79,31 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
         or bool(action_tok.get("sensitive"))
         or (action_tok.get("entity") in spec.get("sensitive_targets", []))
     )
-    human_approved = False
+    human_approved = trusted = False
+    now = datetime.now(policy.tz)
     if is_sensitive:
         # The house trusts the PERMISSION SLIP, not a cloud-writable status
         # field: a sensitive action executes only if its slip was decided by a
         # known consent channel. (Threat model: compromised cloud must not be
         # able to fabricate human approval.)
         slip = db().collection(SLIPS).document(doc_id).get().to_dict() or {}
-        if slip.get("status") != "approved" or slip.get("decided_via") not in (
+        trusted = slip.get("status") == "approved" and slip.get("decided_via") == "earned_trust"
+        if trusted and not trust.allows(action_tok, policy, tmap, now):
+            # The slip only claims trust. The house's own file says no, so ask.
+            db().collection(SLIPS).document(doc_id).update({"status": "pending", "decided_via": ""})
+            db().collection(ACTIONS).document(doc_id).update({"status": "awaiting_approval"})
+            return
+        if not trusted and (slip.get("status") != "approved" or slip.get("decided_via") not in (
             "ha_mobile", "console", "judge_auto",
-        ):
+        )):
             db().collection(ACTIONS).document(doc_id).update(
                 {"status": "refused_by_house", "result": "slip_not_verified"}
             )
             events.emit("action_refused_by_house", action_id=doc_id,
                         rules=["slip_not_verified"])
             return
-        human_approved = True
-    violations = policy.check_action(
-        action_tok, now=datetime.now(policy.tz), human_approved=human_approved
-    )
+        human_approved = not trusted
+    violations = policy.check_action(action_tok, now=now, human_approved=human_approved)
     if violations:
         db().collection(ACTIONS).document(doc_id).update(
             {"status": "refused_by_house", "result": ",".join(violations)}
@@ -112,6 +117,8 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
     domain = str(spec.get("ha_domain", ""))
     service = str(spec.get("ha_service", ""))
 
+    if trusted:
+        trust.mark_sent(action_tok, policy, now)
     if atype == "media_pause":
         ha.call_service(domain, service, {"entity_id": a["entity"]})
     elif atype == "calendar_create_event":
@@ -153,13 +160,24 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
     )
     events.emit("action_executed", action_id=doc_id, action_type=str(atype))
     print(f"[poller] executed {doc_id} ({atype})")
+    if trusted:
+        try:
+            ha.call_service("notify", config.NOTIFY_SERVICE,
+                            _rehydrate_value(trust.sent_message(action_tok), tmap))
+        except Exception as e:  # noqa: BLE001   (it was sent, so it must not read as failed)
+            print(f"[poller] could not report {doc_id}: {type(e).__name__}")
     if atype == "send_briefing":        # last, so a retry never repeats the family's
         briefings.deliver(doc, policy, tmap)
 
 
 def _notify_slips(tmap: scrub.TokenMap) -> None:
+    policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
     for snap in db().collection(SLIPS).where("status", "==", "pending").get():
         s = snap.to_dict() or {}
+        action = db().collection(ACTIONS).document(snap.id).get().to_dict() or {}
+        if trust.allows(action.get("action") or {}, policy, tmap, datetime.now(policy.tz)):
+            _decide(snap.id, True, "earned_trust")
+            continue
         message = scrub.rehydrate(str(s.get("message", "")), tmap)
         target = scrub.rehydrate(str(s.get("target", "")), tmap)
         try:
@@ -194,6 +212,33 @@ def _decide(slip_id: str, approved: bool, via: str) -> None:
     db().collection(ACTIONS).document(s["action_id"]).update({"status": status})
     events.emit("slip_decided", slip_id=slip_id, decision=status, via=via)
     print(f"[poller] slip {slip_id}: {status} via {via}")
+    if via == "ha_mobile":              # only a tap the house itself saw earns trust
+        _count_towards_trust(s, approved)
+
+
+def _count_towards_trust(slip: dict, approved: bool) -> None:
+    policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
+    kind = trust.record(slip, approved, policy, datetime.now(policy.tz))
+    if kind is None:
+        return
+    tmap = scrub.load_map(config.TOKEN_MAP_PATH)
+    try:
+        ha.call_service("notify", config.NOTIFY_SERVICE,
+                        _rehydrate_value(trust.offer_message(kind, policy), tmap))
+    except Exception:
+        trust.not_offered(kind)
+        raise
+    events.emit("trust_offered", kind=kind)
+
+
+def _answer_about_trust(tap: str) -> None:
+    policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
+    said = trust.answer(tap, policy, datetime.now(policy.tz))
+    if said is None:
+        return
+    ha.call_service("notify", config.NOTIFY_SERVICE, {
+        "title": "hearthbeat", "message": scrub.rehydrate(said, scrub.load_map(config.TOKEN_MAP_PATH))})
+    events.emit("trust_answered", answer=tap.rpartition("_")[0])
 
 
 def _check_approval_helper() -> None:
@@ -208,6 +253,8 @@ def _check_approval_helper() -> None:
             _decide(value.removeprefix(APPROVE_PREFIX), True, "ha_mobile")
         elif value.startswith(DENY_PREFIX):
             _decide(value.removeprefix(DENY_PREFIX), False, "ha_mobile")
+        elif value.startswith((trust.YES, trust.NO, trust.STOP)):
+            _answer_about_trust(value)
         else:
             return
         ha.call_service(

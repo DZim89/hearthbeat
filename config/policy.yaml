@@ -50,6 +50,15 @@ actions:
     quiet_ok: true            # lands silently on the lead's phone
     required_args: [message]
 
+# Messages the lead may let the house send without asking, after approving enough
+# of them in a row on their phone (docs/EARNED_TRUST.md). Enforced only inside the
+# house, by house/trust.py. Remove a line here and it is asked about again.
+earned_trust:
+  approvals_in_a_row: 5
+  lasts_days: 90
+  may_earn:
+    - { action_type: notify_family_member, entity: "[[P_GRANDMA]]" }
+
 # Who may see what in their own briefing (docs/BRIEFINGS.md). Enforced only inside
 # the house, by house/briefings.py. A topic not listed for a role is never shown.
 member_briefings:

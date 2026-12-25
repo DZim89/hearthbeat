@@ -1,0 +1,44 @@
+# Trust that is earned
+
+Added after the contest entry (tag `submission-2026-08-31`), as stage 3 of "What's
+next". Approving the same kind of message every day gets old. After five
+approvals in a row, Hearthbeat asks once whether it may send that kind by itself.
+
+## How it works
+
+1. A "kind" is one action to one person, like a message to Grandma. Only the kinds
+   listed under `earned_trust` in `config/policy.yaml` can earn trust.
+2. Each approval on the lead's phone counts. One denial starts the count over.
+3. At five, the phone gets one question with two buttons.
+   - **Yes, send them:** the house stops asking for 90 days.
+   - **No, keep asking:** the house keeps asking, and never suggests it again.
+   - No answer means no. The question is not repeated.
+4. Every message sent this way is reported to the lead with an **Ask me again**
+   button. One tap ends the trust, and it is not suggested again.
+5. After 90 days it ends by itself. Five new approvals can earn it again.
+
+## Even with trust, the house still asks when
+
+- one was already sent today
+- it is quiet hours
+- the message is about money or an adult matter, like a hospital
+- it holds a link or anything that reads like an instruction to an AI
+- the file that remembers all this is missing or damaged
+
+## Where it is decided
+
+Only in the house, in `house/trust.py`, from a file that stays there
+(`data/trust.json`). The cloud cannot grant trust. If it claims to, the house
+checks its own file and asks instead.
+
+`python -m house.trust` lists what is trusted. Add `stop` to end all of it, or
+`ask-again` to let declined kinds be suggested once more.
+
+## What this does not do
+
+- Nobody reads a trusted message before it goes. The checks above are word lists
+  and rules, so a wrong but harmless-looking message can go out, at most one a day.
+- Decisions made in the web console do not count, up or down. The house only
+  counts taps it saw itself.
+- A compromised cloud could still forge an ordinary approval, as before. This adds
+  no new way to do that.

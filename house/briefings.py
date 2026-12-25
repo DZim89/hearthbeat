@@ -112,6 +112,12 @@ def _names_someone_else(text: str, allowed: set[str], tmap: scrub.TokenMap) -> b
     return False
 
 
+def is_private_matter(text: str) -> bool:
+    """Money, or something adults would want to word themselves."""
+    text = _HARMLESS.sub(" ", _plain(text))
+    return bool(_MONEY.search(text) or _ADULT.search(text))
+
+
 def why_not(item: Any, person: str, rule: dict[str, Any], tmap: scrub.TokenMap) -> str | None:
     """None if this person may see this fact, else the name of the first check it
     fails. The name says nothing about the fact, so it is safe to log."""
