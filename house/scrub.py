@@ -63,14 +63,15 @@ class TokenMap:
         return sorted(pairs, key=lambda p: len(p[0]), reverse=True)
 
     def substring_aliases(self) -> list[tuple[str, str]]:
-        """(alias, token) pairs scrubbed WITHOUT word boundaries — single-word
-        person names long enough to be identifying inside identifiers."""
+        """(alias, token) pairs scrubbed WITHOUT word boundaries: person names
+        long enough to be identifying inside identifiers, and names of several
+        words, which a missing space can glue to the next one."""
         pairs = [
             (a, e.token)
             for e in self.entries
-            if e.kind == "person"
+            if e.kind in ("person", "place")
             for a in e.aliases
-            if len(a) >= SUBSTRING_MIN_LEN and " " not in a
+            if len(a) >= SUBSTRING_MIN_LEN and (e.kind == "person" or " " in a)
         ]
         return sorted(pairs, key=lambda p: len(p[0]), reverse=True)
 

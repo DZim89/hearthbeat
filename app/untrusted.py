@@ -30,7 +30,9 @@ _HOST = r"(?:[A-Za-z0-9-]{1,63}\.){1,6}"
 _CHAR = r"(?:[^\s<>\"')\]]|\](?=[=&\[/.%]))"      # "?entry[0]=" but not the end of "[x.org/y]"
 _REST = rf"[/?:#]{_CHAR}"
 _LINK_RE = re.compile(
-    rf"(?i:\b(?:[a-z][a-z0-9+.-]{{1,20}}://|mailto:|www\.){_CHAR}+)"            # scheme or www.
+    # A scheme or www. The word before a glued "https://" is not part of it.
+    rf"(?i:(?:https?://|\b(?![a-z0-9+.-]{{0,20}}https?://)[a-z][a-z0-9+.-]{{1,20}}://"
+    rf"|\bmailto:|\bwww\.){_CHAR}+)"
     # Any ending with a path, unless it is capitalised like a name: "Mr.Smith/Ms.Lee".
     rf"|(?<![@\w.-]){_HOST}(?![A-Z][a-z]+[/?:#])[A-Za-z]{{2,24}}(?:{_REST}+|/)"
     rf"|(?<![@\w.-]){_HOST}(?:(?i:{_ENDINGS})|{_WORD_ENDINGS})(?![\w-])(?:{_REST}*)?"        # bare host

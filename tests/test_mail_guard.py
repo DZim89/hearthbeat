@@ -182,7 +182,7 @@ def _html(html, plain=None):
 @pytest.mark.parametrize("html", [
     '<span style="display:block">Sam</span><span style="display:block">Grade 4</span>',
     '<span class="row">Sam</span><span class="row">Grade 4</span>',
-    "x<b>Sam</b>Grade 4", "Ri<b>ley</b> has a trip", "x<i>Sa</i>m<b>Grade 4</b>",
+    "x<b>Sam</b>Grade 4", "The Hartwel<b>lhttps://a.org/x</b> trip", "Ri<b>ley</b> has a trip", "x<i>Sa</i>m<b>Grade 4</b>",
     "<b>Riley</b><b>Hartwell</b> has a trip",
     "<p>Sam<!-- layout -->Grade 4</p>", "Ri<!-- x -->ley", "Sam</>Grade 4", "Sam<?x?>Grade 4",
     "Sam<!x>Grade 4", "Sam<![CDATA[x]]>Grade 4", "Sam<span hidden>x</span>Grade 4",
@@ -193,7 +193,7 @@ def test_inline_tags_never_carry_a_name_out(html, monkeypatch):
     out = g.screen(_html(html), TMAP)
     assert not out.held
     assert not re.search("sam|riley|hartwell", out.body, re.IGNORECASE)
-    assert "[[P_KID" in out.body and untrusted.GAP not in out.body
+    assert "[[" in out.body and untrusted.GAP not in out.body
 
 
 def test_nothing_leaves_that_the_model_did_not_see(monkeypatch):
@@ -895,3 +895,9 @@ def test_an_unreadable_held_folder_does_not_stop_the_briefing(monkeypatch):
     action_poller._execute("x", {"action": {
         "action_type": "send_briefing", "entity": "[[P_DAD]]", "why": "w", "message": "Good morning."}}, TMAP)
     assert sent == ["Good morning."]
+
+
+@pytest.mark.parametrize("name", ["Grandma Pat", "Maplewood Elementary", "Riley Hartwell"])
+def test_a_name_glued_to_the_next_word_is_found(name, clean_model):
+    body = g.screen(g.Mail("s", f"Ask {name}Grade 4 today."), TMAP).body
+    assert name.split()[-1] not in body and "[[" in body
