@@ -118,11 +118,17 @@ def _no_comments(css: str) -> str:
 
 
 def _declared(css: str) -> dict[str, str]:
-    """The last value given to each property."""
-    out = {}
+    """The value that wins for each property: the last, !important ones first."""
+    out: dict[str, str] = {}
+    important = set()
     for line in _no_comments(css).lower().split(";"):
         name, _, value = line.partition(":")
-        out[name.strip()] = " ".join(value.replace("!important", " ").split())
+        name, (value, *mark) = name.strip(), value.split("!", 1)
+        if mark and mark[0].strip() == "important":
+            important.add(name)
+        elif name in important:
+            continue
+        out[name] = " ".join(value.split())
     return out
 
 
@@ -149,7 +155,7 @@ def _hides(d: dict[str, str], tag: str = "span") -> bool:
         or clipped and any(map(zero, ("height", "width", "max-height", "max-width")))
         or any(_FAR_OFF.match(d.get(x, "")) for x in offsets)
         or "scale(0)" in d.get("transform", "")
-        or placed and bool(_EMPTY_CLIP.fullmatch(d.get("clip", "")))
+        or d.get("position") in ("absolute", "fixed") and bool(_EMPTY_CLIP.fullmatch(d.get("clip", "")))
     )
 
 
@@ -272,12 +278,15 @@ class _HtmlText(HTMLParser):
             self.too_deep = True
             return
         names = {f".{c}" for c in a.get("class", "").split()} | {f"#{a.get('id', '')}"}
-        shown = bool(names & self._shown_names) or _shows(style)
+        # A rule that shows it beats even its own style: phone-only text is
+        # style="display:none" with display:block!important for small screens.
+        by_rule = bool(names & self._shown_names)
+        shown = by_rule or _shows(style)
         hides = (
-            tag in ("script", "style", "head", "template", "noscript", "title")
-            or "hidden" in a
+            tag in ("script", "style", "head", "template", "title")
+            or not shown and "hidden" in a
             or not shown and bool((names | {tag + n for n in names}) & self._hidden_names)
-            or _hides(style, tag)
+            or not by_rule and _hides(style, tag)
         )
         self._stack.append((tag, hides, block, self._unseen))
         self._unseen = _inherited(style, self._unseen)

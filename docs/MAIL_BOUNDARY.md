@@ -41,6 +41,8 @@ never as quoted text.
   as a link, because it is usually a missing space.
 - Text hidden in an unusual way can count as visible. It then goes through the
   rules and the model like any other text.
+- It is not a browser. Styles it cannot be sure about count as visible, but a rare
+  combination could still leave out a line that a reader would see.
 - Calendar entries and media titles do not pass through it yet.
 - It will sometimes hold an honest email. The original stays in your inbox.
 - The model step has not been measured against real local models yet.

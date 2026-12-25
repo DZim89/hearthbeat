@@ -218,6 +218,10 @@ def test_names_replaced_while_screening_are_counted(clean_model):
     (".a{display:none}.b{display:block}", '<div class="a b">{}</div>'),
     (".a{display:none} td .a{display:block}", '<div class="a">{}</div>'),
     (".a{display:none} @media (max-width:600px){.a{display:block}}", '<div class="a">{}</div>'),
+    ("@media (max-width:600px){.m{display:block!important}}",
+     '<div class="m" style="display:none">{}</div>'),
+    ("", '<div hidden style="display:block">{}</div>'),
+    ("", "<noscript><p>{}</p></noscript>"),               # mail apps run no scripts
     ("", '<div style="visibility:hidden"><p style="visibility:visible">{}</p></div>'),
     ("", '<div style="color:transparent"><p style="color:black">{}</p></div>'),
 ])
@@ -230,6 +234,7 @@ def test_text_a_reader_can_see_is_not_dropped(css, element):
     "line-height:normal", "font-size:medium", "max-height:none", "line-height:0", "max-height:0",
     "opacity:0.9", "height:0.5em;overflow:hidden", "font:700 16px/1 Arial", "margin-left:-20px",
     "position:absolute;clip:rect(0px,500px,500px,0px)", "clip:rect(0,0,0,0)", "left:-9999px",
+    "position:relative;clip:rect(0,0,0,0)", "display:block !important;display:none",
     "mso-hide:all", "display:none;display:block", "font-size:1em", "width:100px;overflow:hidden",
 ])
 def test_ordinary_styles_do_not_lose_a_deadline(style):
@@ -241,7 +246,7 @@ def test_ordinary_styles_do_not_lose_a_deadline(style):
     "font-size:0", "font:0/0 a", "font-size: 0.0px", "font-size:1px", "font-size:.5pt",
     "max-height:0;overflow:hidden", "opacity:0", "visibility: hidden !important", "text-indent:-9999px",
     "display:block;display:none", "display:none/* unclosed",
-    "position:absolute;clip:rect(0,0,0,0)", "position:absolute; clip: rect(1px 1px 1px 1px)",
+    "display:none ! important;display:block", "position:absolute;clip:rect(0,0,0,0)", "position:absolute; clip: rect(1px 1px 1px 1px)",
 ])
 def test_hiding_styles_hide(style):
     mail = _html(f'<p style="{style}">Unseen.</p><p>Thanks.</p>')
