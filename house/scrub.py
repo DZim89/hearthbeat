@@ -193,11 +193,19 @@ def rehydrate(text: str, tmap: TokenMap) -> str:
 
 
 _NAME_OR_MONTH = {"April", "May", "June", "August"}
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+# "May 3", "May 3-5" and "May 2027", but not "May 555-0100", "May 5:30" or "May 5 pm"
+_DATE_AFTER = re.compile(
+    rf"\s+(?:{_DAY}(?!\w|:\d|\s*[ap]\.?m\b|[-.]\d{{3}}|[\s(]+\d{{3}}(?!\d))"
+    r"|(?:19|20)\d\d(?!\w|[-.:]\d|[\s(]+\d))", re.IGNORECASE)
+# "3 May", "3-5 May" and "3rd of May", but not "555-0100 May"
+_DATE_BEFORE = re.compile(
+    rf"(?<![\w.:$/-])(?:{_DAY}\s?[-–]\s?)?{_DAY}\s+(?:of\s+)?$", re.IGNORECASE)
 
 
 def _is_date(start: int, end: int, text: str) -> bool:
-    return bool(re.match(r"\s+\d", text[end:end + 9])
-                or re.search(r"\d(?:st|nd|rd|th)?\s+(?:of\s+)?$", text[max(0, start - 12):start]))
+    return bool(_DATE_AFTER.match(text, end)
+                or _DATE_BEFORE.search(text[max(0, start - 24):start]))
 
 
 def _places(span: str, text: str) -> list[tuple[int, int]]:
