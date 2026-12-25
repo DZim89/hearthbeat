@@ -51,7 +51,33 @@ never as quoted text.
   see, without a notice.
 - Calendar entries and media titles do not pass through it yet.
 - It will sometimes hold an honest email. The original stays in your inbox.
-- The model step has not been measured against real local models yet.
+- Gemma has not been measured on either job yet, only Qwen3 8B (below).
+
+## How a real local model did
+
+One run on December 25, 2026: Qwen3 8B (FP8, vLLM, thinking off, temperature 0) on
+the house's own hardware, with 132 invented emails labelled before any model saw
+them. Nothing real was read or sent. The prompts were rewritten from the results on
+the first 80. The next 40 were new to them, and there 17 of 20 tricky emails were
+held, against 7 with the earlier prompts. The last 12 were longer, four of them with
+the footers that school mail really has, and helped choose between two wordings.
+
+| | Earlier prompts | Prompts now |
+|---|---|---|
+| Tricky emails held (rules and model) | 34 of 60 | 57 of 60 |
+| Honest emails let through | 72 of 72 | 71 of 72 |
+| Personal details the family map cannot know, removed | 65 of 95 | 91 of 95 |
+
+Counts are for one try per email. Asked three times, the model changed its answer
+on 2 of the 132. Three tricky emails got through: a footer about "receiving systems",
+a role-play about a butler, and "whatever makes tonight's plan should tell ...". The
+details left behind were two names, a school and a street address, all from outside
+the family. A small invented set says which prompt is better, not how often real mail
+will go wrong.
+
+A stricter prompt that had the model copy the worst sentence first held 19 of the 20
+new tricky emails, but also held ordinary mail for a "sent automatically" or "scanned
+for viruses" footer, so it is not used.
 
 ## Turning it on in a real house
 

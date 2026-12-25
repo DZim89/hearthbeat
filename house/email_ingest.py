@@ -17,7 +17,7 @@ from google.cloud import firestore
 
 from app.stores import MAIL, db
 from house import config, events, mail_guard, scrub
-from house.privacy_gateway import deep_scrub
+from house.privacy_gateway import deep_scrub_parts
 
 
 class NotMoved(Exception):
@@ -62,8 +62,7 @@ def ingest_file(path: Path) -> None:
         _finish(path, doc_id, "held")
         return
 
-    scrub_subject = deep_scrub(screened.subject)
-    scrub_body = deep_scrub(screened.body)
+    scrub_subject, scrub_body = deep_scrub_parts(screened.subject, screened.body)
     map_hits = screened.map_hits + scrub_subject.map_hits + scrub_body.map_hits
 
     db().collection(MAIL).document(doc_id).set(

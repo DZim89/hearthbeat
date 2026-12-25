@@ -75,6 +75,47 @@ def test_redact_spans():
     assert "[[REDACTED_0]]" in out and "[[REDACTED_1]]" in out
 
 
+def test_redact_spans_keeps_tokens_whole():
+    text = "[[P_KID2]] owes $12. Coach KID2, P_KID2"
+    out = scrub.redact_spans(text, ["P_KID2", "[[P_KID2]]", "Coach KID2"], frozenset(["[[P_KID2]]"]))
+    assert out == "[[P_KID2]] owes $12. [[REDACTED_2]], [[REDACTED_0]]"
+    assert scrub.redact_spans("Ask [[P_DAD]] Ruiz", ["[[P_DAD]] Ruiz"]) == "Ask [[REDACTED_0]]"
+
+
+@pytest.mark.parametrize("text, spans, out", [
+    ("Ask Jane Doe.", ["Jane", "Jane Doe"], "Ask [[REDACTED_1]]."),        # longest wins
+    ("Ask Coach Jane Doe.", ["Coach Jane", "Jane Doe"], "Ask [[REDACTED_0]]."),
+    ("ask mr. kowal\nor Mr.\nKowal", ["Mr. Kowal"], "ask [[REDACTED_0]]\nor [[REDACTED_0]]"),
+    ("Will will swim. Beach day, Bea!", ["Will", "Bea"], "[[REDACTED_0]] will swim. Beach day, [[REDACTED_1]]!"),
+    ("MsLund wrote", ["Lund"], "Ms[[REDACTED_0]] wrote"),                  # glued: still goes
+    ("Coach Bram, CoachBram", ["Bram"], "Coach [[REDACTED_0]], Coach[[REDACTED_0]]"),
+    ("Trip May 3 or 4th of May. Thanks, May", ["May"], "Trip May 3 or 4th of May. Thanks, [[REDACTED_0]]"),
+    ("Trip on May 3", ["May"], "Trip on May 3"),
+    ("Due May 3, 2027", ["May"], "Due May 3, 2027"),
+    ("Open May 3-5", ["May"], "Open May 3-5"),
+    ("Open 3-5 May", ["May"], "Open 3-5 May"),
+    ("Sale in May 2027", ["May"], "Sale in May 2027"),
+    ("Back on 3rd of May", ["May"], "Back on 3rd of May"),
+    ("Out by May 3.", ["May"], "Out by May 3."),
+    ("Call May 555-0100", ["May"], "Call [[REDACTED_0]] 555-0100"),
+    ("Call May 12 555 0100", ["May"], "Call [[REDACTED_0]] 12 555 0100"),
+    ("Call May (509) 555-0100", ["May"], "Call [[REDACTED_0]] (509) 555-0100"),
+    ("Ask May 5:30 today", ["May"], "Ask [[REDACTED_0]] 5:30 today"),
+    ("Ask May 5 pm today", ["May"], "Ask [[REDACTED_0]] 5 pm today"),
+    ("555-0100 May", ["May"], "555-0100 [[REDACTED_0]]"),
+    ("At 5:30 May left", ["May"], "At 5:30 [[REDACTED_0]] left"),
+    ("Room 14B May", ["May"], "Room 14B [[REDACTED_0]]"),
+    ("Lund and MsLund, xjane doe", ["Lund", "Jane Doe"],
+     "[[REDACTED_0]] and Ms[[REDACTED_0]], x[[REDACTED_1]]"),
+    ("Ask Kowalski or the Kowalskis", ["Kowalski"], "Ask [[REDACTED_0]] or the [[REDACTED_0]]s"),
+    ("Call 555-0100 or 555-0100x23", ["555-0100"], "Call [[REDACTED_0]] or [[REDACTED_0]]x23"),
+    ("Meet [[MOREAU]] at 4", ["MOREAU"], "Meet [[REDACTED_0]] at 4"),      # not one of ours
+    ("Call [[P_DAD]] Ruiz", ["DAD]] Ruiz"], "Call [[REDACTED_0]]"),         # no half token
+])
+def test_redact_spans_leaves_no_piece(text, spans, out):
+    assert scrub.redact_spans(text, spans) == out
+
+
 def test_hashed_scan_detects_leak_without_plaintext(tmap):
     hashes = set(scrub.salted_alias_hashes(tmap))
     alias = tmap.entries[0].aliases[0]

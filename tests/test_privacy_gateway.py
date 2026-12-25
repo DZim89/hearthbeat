@@ -81,13 +81,31 @@ def test_both_invalid_blocks_ingest_write(monkeypatch, tmp_path):
                         email_ingest.config.REPO_ROOT / "fixtures" / "token_map.fixture.json")
     monkeypatch.setattr(email_ingest.mail_guard, "model_verdict", lambda t: ("clean", "gemma"))
     monkeypatch.setattr(
-        email_ingest, "deep_scrub",
-        lambda t: (_ for _ in ()).throw(pg.SpanParseError("both tiers invalid")),
+        email_ingest, "deep_scrub_parts",
+        lambda *t: (_ for _ in ()).throw(pg.SpanParseError("both tiers invalid")),
     )
     with pytest.raises(pg.SpanParseError):
         email_ingest.ingest_file(eml)
     assert recorder.writes == 0          # nothing reached Firestore
     assert eml.exists()                  # file retained for retry — not moved
+
+
+@pytest.mark.parametrize("seen_in", ["Party", "retires"])
+def test_a_name_found_in_one_part_leaves_both(monkeypatch, tmp_path, seen_in):
+    eml = tmp_path / "mail.eml"
+    eml.write_bytes(b"From: a@b.c\nSubject: Party for Mr. Kowal\n\nMr. Kowal retires Friday.\n")
+    sent = []
+    recorder = _RecorderDB()
+    monkeypatch.setattr(recorder, "set", sent.append, raising=False)
+    monkeypatch.setattr(email_ingest, "db", lambda: recorder)
+    monkeypatch.setattr(email_ingest.config, "TOKEN_MAP_PATH",
+                        email_ingest.config.REPO_ROOT / "fixtures" / "token_map.fixture.json")
+    monkeypatch.setattr(email_ingest.mail_guard, "model_verdict", lambda t: ("clean", "qwen"))
+    monkeypatch.setattr(pg, "detect_pii",
+                        lambda t: (["Mr. Kowal"] if seen_in in t else [], "qwen"))
+    email_ingest.ingest_file(eml)
+    assert sent[0]["subject"] == "Party for [[REDACTED_0]]"
+    assert sent[0]["body"] == "[[REDACTED_0]] retires Friday."
 
 
 # ---- _detect_fixture fail-closed -------------------------------------------

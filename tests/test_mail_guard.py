@@ -464,7 +464,7 @@ def test_the_model_gets_the_email_inside_a_fresh_fence(monkeypatch):
     for prompt in prompts:
         before, inside, after = re.split(r"\n=====EMAIL-[0-9a-f]{16}=====\n", prompt)
         assert inside == "Picnic\n\nBring a hat."
-        assert "verdict" in before and "verdict" in after
+        assert "suspicious" in before and "verdict" in after
         markers.append(re.search(r"EMAIL-(\w+)", prompt).group(1))
     assert markers[0] != markers[1]           # a sender cannot know it in advance
 

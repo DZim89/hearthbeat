@@ -192,11 +192,59 @@ def rehydrate(text: str, tmap: TokenMap) -> str:
     return text
 
 
-def redact_spans(text: str, spans: list[str]) -> str:
-    """Replace model-flagged spans with numbered redaction markers."""
+_NAME_OR_MONTH = {"April", "May", "June", "August"}
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+# "May 3", "May 3-5" and "May 2027", but not "May 555-0100", "May 5:30" or "May 5 pm"
+_DATE_AFTER = re.compile(
+    rf"\s+(?:{_DAY}(?!\w|:\d|\s*[ap]\.?m\b|[-.]\d{{3}}|[\s(]+\d{{3}}(?!\d))"
+    r"|(?:19|20)\d\d(?!\w|[-.:]\d|[\s(]+\d))", re.IGNORECASE)
+# "3 May", "3-5 May" and "3rd of May", but not "555-0100 May"
+_DATE_BEFORE = re.compile(
+    rf"(?<![\w.:$/-])(?:{_DAY}\s?[-–]\s?)?{_DAY}\s+(?:of\s+)?$", re.IGNORECASE)
+
+
+def _is_date(start: int, end: int, text: str) -> bool:
+    return bool(_DATE_AFTER.match(text, end)
+                or _DATE_BEFORE.search(text[max(0, start - 24):start]))
+
+
+def _places(span: str, text: str) -> list[tuple[int, int]]:
+    """Everywhere a flagged span stands, glued to other text or not. Line breaks and
+    capitals do not matter, except for one plain word: "Will" is a name and "will"
+    is not. A short one that starts a longer word is left there if it also stands
+    alone: "Bea" is not in "Beach", but "Kowalski" is in "Kowalskis". A teacher
+    called May does not take "May 3" out of a mail."""
+    pattern = r"\s+".join(map(re.escape, span.split()))
+    if not span.strip().isalpha():
+        return [m.span() for m in re.finditer(pattern, text, re.IGNORECASE)]
+    places = [m.span() for m in re.finditer(pattern, text)]
+    if span.strip() in _NAME_OR_MONTH:
+        places = [(a, b) for a, b in places if not _is_date(a, b, text)]
+    alone = [(a, b) for a, b in places if not text[b:b + 1].islower()]
+    return alone if alone and len(span.strip()) < 5 else places
+
+
+def redact_spans(text: str, spans: list[str], known_tokens: frozenset[str] = frozenset()) -> str:
+    """Replace model-flagged spans with numbered redaction markers. Spans that
+    overlap ("Jane", "Jane Doe") go together, so no piece of one is left. KNOWN
+    tokens stay whole: a small model also reports "P_KID2" out of "[[P_KID2]]".
+    Anything else in double brackets goes with its brackets."""
+    tokens = [m.span() for m in TOKEN_RE.finditer(text)]
+    known = [(a, b) for a, b in tokens if text[a:b] in known_tokens]
+    found = []
     for i, span in enumerate(s for s in spans if s and s.strip()):
-        text = text.replace(span, f"[[REDACTED_{i}]]")
-    return text
+        for start, end in _places(span, text):
+            if any(a <= start and end <= b for a, b in known):
+                continue
+            touched = [t for t in tokens if t[0] < end and start < t[1]]
+            found.append((min([start, *(a for a, _ in touched)]),
+                          max([end, *(b for _, b in touched)]), i))
+    out, done = "", 0
+    for start, end, i in sorted(found, key=lambda f: (f[0], -f[1])):
+        if start >= done:
+            out += text[done:start] + f"[[REDACTED_{i}]]"
+        done = max(done, end)
+    return out + text[done:]
 
 
 def _neutralize_tokens(text: str, known_tokens: frozenset[str]) -> str:
