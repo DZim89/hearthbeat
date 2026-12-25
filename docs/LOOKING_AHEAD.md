@@ -50,8 +50,9 @@ and any part you leave out is skipped.
 - School calendars are written in many ways. A title counts as a day off only if every
   part of it is a phrase that the code knows, such as "No School - Teacher Work Day".
   Anything else, such as "No School - Elementary only", is quoted to the lead as it
-  stands. The planner is told nothing about a day that has any entry the code does not
-  know, or on which two school calendars differ.
+  stands. On a day that has any entry the code does not know, the
+  lead gets all of them quoted, with no conclusion, and the planner is told nothing. The
+  same goes for the planner when two school calendars differ.
 - With a `twice_daily` or `hourly` forecast, "tomorrow" starts at 6 PM the evening
   before, so that snow overnight counts for the morning.
 - A calendar can be wrong or late. A snow day that was called at 5 AM will not be on

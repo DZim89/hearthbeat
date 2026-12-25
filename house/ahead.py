@@ -25,6 +25,7 @@ from app.policy import Policy
 from house import config, events, ha, scrub, todo
 
 MAX_LINE = 200
+MAX_LOW = 5                             # names that surely fit on one line
 TIME_TO_READ_S = 30                     # taps wait behind this, so a slow Home Assistant does not get longer
 DAYS_FOR_CLOUD = 4                      # today and three more, so that Friday knows about Monday
 SAY_AGAIN = timedelta(days=7)           # when something is still low after it was mentioned
@@ -283,23 +284,25 @@ def _school_lines(label: str | None, entries: list[Entry], today: date) -> list[
     school_day_before = today if today.weekday() < 5 else today - timedelta(days=today.weekday() - 4)
     there = [e for e in entries if e.first <= tomorrow <= e.last]
     before = [e for e in entries if e.kind == "no_school" and e.first <= school_day_before <= e.last]
-    if tomorrow.weekday() < 5:
-        off = [e for e in there if e.kind == "no_school"]
-        for e in off:                               # each day off, but not each day of a long break
-            if e.title not in {b.title for b in before}:
-                lines.append(f"{_SAYS['no_school']}{where}. The calendar says \"{e.title}\".")
-        if not off:
-            lines += [f"{_SAYS[e.kind]}{where}. The calendar says \"{e.title}\"." for e in there if e.kind in _SAYS]
+    off = [e for e in there if e.kind == "no_school"]
+    other = [e for e in there if e.kind == "other"]
+    quoted = [e for e in there if e.kind == "reason" and e.first == tomorrow]
+    news: list[Entry] = []
+    if tomorrow.weekday() < 5:                      # each day off, but not each day of a long break
+        news = [e for e in off if e.title not in {b.title for b in before}] if off else [e for e in there if e.kind in _SAYS]
+    if other:                                       # it may say otherwise, so let the lead judge
+        quoted = news + [e for e in other if news or e.first == tomorrow] + quoted
+    else:
+        lines += [f"{_SAYS[e.kind]}{where}. The calendar says \"{e.title}\"." for e in news]
         over = [e for e in before if e.first < e.last]
         restart_is_later = any(e.first > tomorrow and _RESUMES.search(e.title) for e in entries)
-        if over and not restart_is_later and not any(e.kind in ("no_school", "reason", "other") for e in there):
+        if over and tomorrow.weekday() < 5 and not (off or quoted or restart_is_later):
             lines.append(f"\"{over[0].title}\" is over on the calendar, so school should be on again tomorrow{where}.")
-    other = [e for e in there if e.kind in ("reason", "other") and e.first == tomorrow]
-    titles = [f'"{e.title}"' for e in other if e.title]
+    titles = [f'"{e.title}"' for e in quoted if e.title]
     if titles:
         more = f", and {len(titles) - 2} more" if len(titles) > 2 else ""
         lines.append(f"On the school calendar tomorrow{where}: {', '.join(titles[:2])}{more}.")
-    if any(not e.title for e in other):
+    if any(not e.title for e in quoted):
         lines.append(f"I left out an entry on the school calendar{where} that looks unsafe. Please look there.")
     return lines
 
@@ -346,6 +349,8 @@ def _message(cfg: dict[str, Any], seen: Ahead, state: dict[str, Any], tmap: scru
     if weather := _weather_line(seen, state["extremes"], today, cfg.get("forecast") not in (None, "daily")):
         lines.append(weather)
     unread = [*seen.unread, *seen.unsure.values()]
+    if seen.weather and not {"sky", "low"} <= seen.weather.get(tomorrow, {}).keys():
+        unread.insert(0, "the weather for tomorrow")
     if todo.is_on():
         try:
             soon = todo.soon(tmap, today)
@@ -359,8 +364,10 @@ def _message(cfg: dict[str, Any], seen: Ahead, state: dict[str, Any], tmap: scru
             unread.append("the to-do list")
     told = {k: v for k, v in state["told"].items() if k in seen.low or k in seen.unsure}
     fresh = [k for k in seen.low if k not in told or today - date.fromisoformat(told[k]) >= SAY_AGAIN]
+    fresh, waiting = fresh[:MAX_LOW], fresh[MAX_LOW:]       # the rest is told on the next evening
     if fresh:
-        lines.append(f"Running low: {_list([seen.low[k] for k in fresh])}.")
+        names = [textwrap.shorten(seen.low[k], 30, placeholder="…") for k in fresh]
+        lines.append(f"Running low: {_list([*names, f'{len(waiting)} more'] if waiting else names)}.")
         try:
             where = str((ha.get_state(str(cfg["lead"])) or {}).get("state")) if cfg.get("lead") else "home"
         except httpx.HTTPError:
@@ -386,6 +393,8 @@ def tonight(policy: Policy, tmap: scrub.TokenMap) -> str:
         return "already"
     state = {"sent": today.isoformat(), "told": before["told"], "extremes": dict(before["extremes"])}
     lines, buttons = _message(cfg, read(cfg, now), state, tmap, today)
+    if policy.in_quiet_hours(datetime.now(policy.tz)):          # reading can take a while
+        return "not_now"
     _save_state(state)                  # first, so that a lost answer cannot repeat it
     if not lines:
         return "nothing_to_say"

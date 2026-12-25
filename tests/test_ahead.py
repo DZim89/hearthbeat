@@ -46,7 +46,7 @@ class Home:
         monkeypatch.setattr(
             ha.httpx, "post",
             lambda url, headers, json, timeout, params=None: client.post(path(url), json=json, params=params))
-        self.log, self.school, self.forecast, self.todo = [], [], [_sky(WED + timedelta(days=n)) for n in range(5)], []
+        self.log, self.school, self.forecast, self.todo = [], [], [_sky(WED + timedelta(days=n)) for n in range(20)], []
         self.states = {k: json.loads(json.dumps(v)) for k, v in ha_sim.STATES.items()}
         for name, value in (("SERVICE_LOG", self.log), ("_school", lambda: self.school),
                             ("_forecast", lambda: self.forecast), ("TODO", self.todo), ("STATES", self.states)):
@@ -193,6 +193,15 @@ def test_the_end_of_a_break_is_not_a_promise(home, title, days_later):
     assert "on again" not in home.tonight()
 
 
+@pytest.mark.parametrize("since", [0, 5])
+def test_a_calendar_that_contradicts_itself_is_quoted(home, since):
+    tomorrow = WED + timedelta(days=1)
+    home.school += [_day("Snow Make-Up Day - School In Session", tomorrow - timedelta(days=since), tomorrow),
+                    _day("No School - Presidents' Day", tomorrow)]
+    assert home.tonight() == (
+        '• On the school calendar tomorrow (Maplewood): "No School - Presidents\' Day", "Snow Make-Up Day - School In Session".')
+
+
 def test_two_different_days_off_in_a_row_are_both_told(home):
     fri = WED + timedelta(days=2)
     home.school += [_day("No School - Teacher Work Day", fri), _day("Presidents' Day - No School", fri + timedelta(days=3))]
@@ -299,6 +308,12 @@ def test_the_worst_of_a_day_is_what_counts(home):
     assert "Heavy rain" in home.tonight()
 
 
+@pytest.mark.parametrize("rows", [[_sky(WED)], [_sky(WED), {"datetime": "2027-03-04T20:00:00+00:00"}]])
+def test_a_forecast_without_tomorrow_is_not_good_news(home, rows):
+    home.forecast[:] = rows
+    assert home.tonight() == "• I couldn't read the weather for tomorrow tonight."
+
+
 def test_celsius(home):
     home.states["weather.home"]["attributes"]["temperature_unit"] = "°C"
     home.forecast[0], home.forecast[1] = _sky(WED, high=8, low=3), _sky(WED + timedelta(days=1), high=6, low=-1)
@@ -330,6 +345,17 @@ def test_low_is_told_once_until_it_is_restocked(home):
     home.states[MILK]["state"] = "0"
     home.at(WED + timedelta(days=9))
     assert "milk" in home.tonight()
+
+
+def test_a_long_list_is_spread_over_evenings(home):
+    names = [f"fairly descriptive thing {n}" for n in range(1, 8)]
+    home.cfg["pantry"] = {f"counter.p{n}": {"name": name, "below": 1} for n, name in enumerate(names)}
+    home.write()
+    home.states |= {f"counter.p{n}": {"state": "0"} for n in range(7)}
+    first = home.tonight()
+    assert all(n in first for n in names[:5]) and first.endswith(" and 2 more.") and len(first) <= 202
+    home.at(WED + timedelta(days=1))
+    assert home.tonight() == f"• Running low: {names[5]} and {names[6]}."
 
 
 @pytest.mark.parametrize("where, out", [("home", False), ("not_home", True), ("Work", True), ("unavailable", False)])
@@ -374,6 +400,17 @@ def test_a_house_that_cannot_be_reached_is_asked_again(home):
             ahead.tonight(POLICY, TMAP)
     assert asked.call_count == 1                                    # and does not keep the taps waiting
     assert home.tonight() == "• Running low: milk."
+
+
+def test_quiet_hours_that_begin_while_reading_are_kept(home):
+    home.states[MILK]["state"] = "0"
+    home.at(WED, "21:29")
+    real = ha.get_forecast
+    with home.patch.context() as patch:
+        patch.setattr(ha, "get_forecast", lambda *a: (home.at(WED, "21:30"), real(*a))[1])
+        assert home.tonight() == "not_now"
+    home.at(WED + timedelta(days=1))
+    assert "milk" in home.tonight()
 
 
 def test_a_slow_house_does_not_hold_up_the_taps(home):
