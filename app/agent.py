@@ -107,7 +107,8 @@ def reads_state_only(callback_context, llm_request):
 
 GATHERED_FACTS = (
     "GATHERED FACTS\nDate of this run: {run_date}\nHome: {home_state}\nCalendar: {calendar}\n"
-    "School mail: {school_mail}\nPresence/energy: {energy}"
+    "School mail: {school_mail}\nPresence/energy: {energy}\n"
+    "Earlier to-dos: {to_do}"
 )
 
 
@@ -204,7 +205,9 @@ def make_planner() -> Agent:
             "each family member's own briefing from them, so a fact with the wrong "
             "`about` reaches the wrong person. When a fact concerns two people, write "
             "one item for each of them. Speak to that person, name nobody else, and "
-            "leave money out unless the topic is money. Most urgent first.\n\n" + TOKEN_RULES
+            "leave money out unless the topic is money. Most urgent first. Set to_do and "
+            "due when somebody has to act. Leave earlier to-dos that are done out of the "
+            "briefing and the items, and word one that is still open the same way.\n\n" + TOKEN_RULES
             + "\n\n" + OUTSIDE_TEXT_RULES
         ),
         include_contents="none",

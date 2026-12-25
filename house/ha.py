@@ -44,6 +44,19 @@ def call_service(domain: str, service: str, data: dict[str, Any]) -> Any:
     return r.json()
 
 
+def get_todo_items(entity_id: str) -> list[dict[str, Any]]:
+    """Open and completed items, each with summary, uid and status."""
+    r = httpx.post(
+        f"{config.HA_URL}/api/services/todo/get_items",
+        headers=_headers(),
+        params={"return_response": ""},
+        json={"entity_id": entity_id, "status": ["needs_action", "completed"]},
+        timeout=15,
+    )
+    r.raise_for_status()
+    return r.json()["service_response"][entity_id]["items"]
+
+
 def get_calendar_events(entity_id: str, start_iso: str, end_iso: str) -> list[dict[str, Any]]:
     r = httpx.get(
         f"{config.HA_URL}/api/calendars/{entity_id}",

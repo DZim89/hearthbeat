@@ -23,7 +23,7 @@ from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import ACTIONS, SLIPS, db
-from house import briefings, config, events, ha, mail_guard, scrub, trust
+from house import briefings, config, events, ha, mail_guard, scrub, todo, trust
 from house.lock import locked
 
 APPROVE_PREFIX = "HEARTH_APPROVE_"
@@ -150,8 +150,10 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
             else f"hearthbeat → {a.get('entity')}"
         )
         # Written by the house, not the model.
-        notice, told = "", []
+        notice, told, extra = "", [], {}
         if atype == "send_briefing":
+            if done_buttons := _update_to_do_list(doc, tmap, now):
+                extra = {"data": {"actions": done_buttons}}
             try:
                 notice, told = mail_guard.held_notice()
             except OSError as e:        # an unreadable folder must not stop the briefing
@@ -160,6 +162,7 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
         ha.call_service("notify", config.NOTIFY_SERVICE, {
             "title": title,
             "message": a.get("message", "")[: 600 - len(notice)] + notice,
+            **extra,
         })
         mail_guard.mark_told(told)
     else:  # policy already refused unknown types; belt and suspenders
@@ -175,6 +178,24 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
     print(f"[poller] executed {doc_id} ({atype})")
     if atype == "send_briefing":        # last, so a retry never repeats the family's
         briefings.deliver(doc, policy, tmap)
+
+
+def _update_to_do_list(doc: dict, tmap: scrub.TokenMap, now: datetime) -> list[dict[str, str]]:
+    """New things to do go on the list, and what is done leaves today's facts.
+    Returns the Done buttons. The briefing goes out whatever happens here."""
+    today = now.date()
+    if not todo.is_on() or not briefings.is_todays(str(doc.get("run_id", "")), today):
+        return []
+    try:
+        doc["items"] = todo.without_done(doc.get("items"), tmap, today)
+        try:
+            events.emit("to_do_updated", added=todo.add_new(doc["items"], tmap, today))
+        except Exception as e:  # noqa: BLE001
+            print(f"[poller] nothing new on the to-do list: {type(e).__name__}")
+        return todo.buttons(tmap, today)
+    except Exception as e:  # noqa: BLE001
+        print(f"[poller] to-do list not updated: {type(e).__name__}")
+        return []
 
 
 def _ask_after_all(doc_id: str) -> None:
@@ -265,6 +286,19 @@ def _answer_about_trust(tap: str) -> None:
     events.emit("trust_answered", answer=tap.rpartition("_")[0])
 
 
+def _answer_about_to_do(tap: str) -> None:
+    try:
+        said = todo.answer(tap, scrub.load_map(config.TOKEN_MAP_PATH)) if todo.is_on() else None
+    except Exception as e:  # noqa: BLE001   (trying again would block the taps behind it)
+        print(f"[poller] to-do tap failed: {type(e).__name__}")
+        said = {"title": "hearthbeat", "message": "I couldn't change that. Please cross it out on the list itself."}
+    if said:
+        try:
+            ha.call_service("notify", config.NOTIFY_SERVICE, said)
+        except httpx.HTTPError as e:                    # done is done, so do not do it again
+            print(f"[poller] could not confirm a to-do tap: {type(e).__name__}")
+
+
 def _check_approval_helper() -> bool:
     """Act on taps, and clear any that mean nothing here, because the next one
     waits behind it. True only if the helper works and is empty."""
@@ -281,6 +315,8 @@ def _check_approval_helper() -> bool:
             _decide(value.removeprefix(DENY_PREFIX), False, "ha_mobile")
         elif value.startswith((trust.YES, trust.NO, trust.STOP)):
             _answer_about_trust(value)
+        elif value.startswith((todo.DONE, todo.UNDO)):
+            _answer_about_to_do(value)
         elif not value.startswith("HEARTH_"):
             return value in ("", "unknown")     # empty and working, unlike "unavailable"
         ha.call_service(

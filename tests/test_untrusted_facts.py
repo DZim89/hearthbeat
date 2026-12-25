@@ -161,7 +161,7 @@ def test_the_raw_mail_reaches_no_model_after_the_gatherer(monkeypatch, mail_answ
     async def run():
         sessions = InMemorySessionService()
         await sessions.create_session(app_name="t", user_id="u", session_id="s", state={
-            "run_id": "t", "run_date": "today", "policy_findings": [], "plan_hash": "x"})
+            "run_id": "t", "run_date": "today", "to_do": "none", "policy_findings": [], "plan_hash": "x"})
         runner = Runner(app_name="t", agent=root, session_service=sessions)
         message = genai_types.Content(role="user", parts=[genai_types.Part(text="Go.")])
         async for _ in runner.run_async(user_id="u", session_id="s", new_message=message):

@@ -9,6 +9,7 @@ intended runtime path; the cloud pipeline receives token-space data.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -41,6 +42,13 @@ def read_family_calendar() -> dict[str, Any]:
     doc = db().document(HOME_DOC).get()
     data = (doc.to_dict() or {}) if doc.exists else {}
     return {"events": data.get("calendar", [])}
+
+
+def earlier_to_dos() -> str:
+    """For the planner, straight from the mirror: no model retells it."""
+    data = db().document(HOME_DOC).get().to_dict() or {}
+    to_do = data.get("to_do")
+    return json.dumps(to_do, ensure_ascii=False) if isinstance(to_do, dict) else "none"
 
 
 def read_school_mail() -> dict[str, Any]:
