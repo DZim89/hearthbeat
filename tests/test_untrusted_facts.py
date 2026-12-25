@@ -3,6 +3,7 @@ gatherer that starts repeating an injection is not passed to the planner."""
 
 import asyncio
 import types
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +16,8 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types as genai_types
 
 from app import agent, runcontrol, tools
+
+NOW = datetime.now(timezone.utc)
 
 
 def _response(*parts):
@@ -95,7 +98,8 @@ def _serve(monkeypatch, rows):
 def test_unscreened_mail_is_counted_but_not_returned(monkeypatch):
     _serve(monkeypatch, [
         {"subject": "ok", "screen": {"version": 1, "tier": "gemma"}},
-        {"subject": "old"}, {"subject": "forged", "screen": "yes"},
+        {"subject": "new", "received_at": NOW}, {"subject": "forged", "screen": "yes", "received_at": NOW},
+        {"subject": "from before the upgrade", "received_at": NOW - timedelta(days=30)},
     ])
     out = tools.read_school_mail()
     assert [m["subject"] for m in out["messages"]] == ["ok"]
@@ -109,7 +113,7 @@ def test_the_run_date_comes_from_the_run_itself(monkeypatch):
 
 
 def test_unscreened_mail_does_not_crowd_out_screened_mail(monkeypatch):
-    rows = [{"subject": "old"}] * 6 + [{"subject": "ok", "screen": {"version": 1}}] * 7
+    rows = [{"subject": "new", "received_at": NOW}] * 6 + [{"subject": "ok", "screen": {"version": 1}}] * 7
     _serve(monkeypatch, rows)
     out = tools.read_school_mail()
     assert [m["subject"] for m in out["messages"]] == ["ok"] * 5 and out["unscreened"] == 6

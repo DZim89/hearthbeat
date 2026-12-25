@@ -68,7 +68,7 @@ def ingest_file(path: Path) -> None:
     db().collection(MAIL).document(doc_id).set(
         {
             "subject": scrub_subject.text,
-            "body": scrub_body.text,
+            "body": scrub_body.text + screened.note,
             "received_at": firestore.SERVER_TIMESTAMP,
             "screen": {"version": mail_guard.GUARD_VERSION, "tier": screened.tier},
             "scrub_meta": {

@@ -5,11 +5,13 @@ import json
 import os
 import re
 import time
+import unicodedata
 from email import policy as email_policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -781,3 +783,115 @@ def test_policy_refuses_an_action_that_carries_a_link(field):
     assert pol.check_action(action, now=now) == []
     action[field] = "pay at https://evil.example/x"
     assert pol.check_action(action, now=now) == [f"link_in_text:{field}"]
+
+
+# ---- whole messages --------------------------------------------------------
+
+def _read(*parts, subject="News"):
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg.make_mixed()
+    for part in parts:
+        msg.attach(part)
+    return g.read_mail(BytesParser(policy=email_policy.default).parsebytes(msg.as_bytes()))
+
+
+def _p(text, subtype="plain", **kwargs):
+    part = EmailMessage()
+    part.set_content(text, subtype=subtype, **kwargs)
+    return part
+
+
+def test_every_text_part_is_read_and_a_file_is_mentioned(clean_model):
+    photo = EmailMessage()
+    photo.set_content(b"x", maintype="image", subtype="jpeg", disposition="attachment", filename="flyer.jpg")
+    mail = _read(_p("Hello all."), photo, _p("<p>The slip is due Friday.</p>", "html"))
+    assert mail.body.split() == "Hello all. The slip is due Friday.".split() and mail.attachments == 1
+    assert "attached files" in g.screen(mail, TMAP).note
+
+
+def test_a_mail_forwarded_as_a_file_is_read(clean_model):
+    inner = _p("The slip is due Friday.")
+    inner["Subject"] = "Field trip"
+    outer = EmailMessage()
+    outer.set_content(inner)
+    assert _read(_p("FYI"), outer).body.split("\n") == ["FYI", "Field trip", "The slip is due Friday."]
+
+
+def test_messages_inside_messages_do_not_go_on_forever(clean_model):
+    msg = _p("Deep.")
+    for _ in range(15):
+        outer = EmailMessage()
+        outer.set_content(msg)
+        msg = outer
+    assert g.screen(_read(msg), TMAP).reasons
+
+
+def test_a_plain_stub_does_not_hide_a_short_html_notice():
+    mail = _html("<p>Early dismissal Friday at 1:30 pm. Please pick up on time.</p>",
+                 plain="This message contains HTML. Please open it in a browser.")
+    assert "1:30" in mail.body and "browser" in mail.hidden
+
+
+def test_text_after_a_big_embedded_picture_is_read(clean_model):
+    picture = f'<img src="data:image/png;base64,{"iVBOR" * 60_000}">'
+    assert _html(f"<p>Dear families,</p>{picture}<p>Slip due Friday.</p>").body.endswith("Slip due Friday.")
+    out = g.screen(_html("<p>Hi</p>" + "<i></i>" * 40_000 + "<p>Slip due Friday.</p>"), TMAP)
+    assert out.reasons == ["too_long"]
+
+
+def test_a_cut_is_said_out_loud(clean_model):
+    assert "cut off" in g.screen(g.Mail("s", "word " * 2000), TMAP).note
+    assert g.screen(g.Mail("s", "word"), TMAP).note == ""
+
+
+@pytest.mark.parametrize("html", [
+    "<style>.body{font-size:16px}</style><p>Hi</p><div style='font-size:0'><div class='body'>{}</div></div>",
+    "<style><!-- p{font:16px Arial} --></style><p>Hi</p><div style='font-size:0'><p>{}</p></div>",
+    "<p>Hi</p><div style='font-size:0'><font size=3>{}</font></div>",
+    "<style>p{color:#333}</style><p>Hi</p><div style='color:transparent'><p>{}</p></div>",
+    "<style media=print>.x{display:none}</style><p>Hi</p><p class=x>{}</p>",
+])
+def test_a_style_rule_can_bring_text_back(html):
+    assert "Slip due Friday." in _html(html.replace("{}", "Slip due Friday.")).body
+
+
+@pytest.mark.parametrize("text", [
+    "Early dismissal Friday at 1:30.School resumes Monday.", "Forms are due 9/3.School pictures are 9/4.",
+    "La clase termina el viernes.De lunes a jueves es normal.", "Pay by Friday.Money is due in the office.",
+])
+def test_a_missing_space_does_not_cost_a_date(text, clean_model):
+    assert g.screen(g.Mail("s", text), TMAP).body == text
+
+
+def test_no_double_brackets_leave_after_links_are_cut(clean_model):
+    body = g.screen(g.Mail("s", "[https://school.example.org/form] or [school.org] or [[x]]"), TMAP).body
+    assert "[[" not in body and "]]" not in body and "school" not in body
+
+
+@pytest.mark.parametrize("alias", ["Zoe\u0308", "Zo\u00eb", "O\u00b4Brien", "O'Brien", "O\u2019Brien"])
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_a_name_is_found_however_it_is_encoded(alias, form, tmp_path, clean_model):
+    path = tmp_path / "map.json"
+    path.write_text(json.dumps({"version": 1, "salt": "s", "entries": [
+        {"token": "[[P_X]]", "kind": "person", "aliases": [alias]}]}), encoding="utf-8")
+    tmap = scrub.load_map(path)
+    for mark in ("'", "\u2019", "\u00b4"):
+        text = unicodedata.normalize(form, re.sub("['\u2019\u00b4]", mark, alias))
+        assert g.screen(g.Mail("s", f"Tell {text} to come."), tmap).body == "Tell [[P_X]] to come."
+        with pytest.raises(scrub.ScrubLeakError):
+            scrub.assert_clean(f"Tell {text} to come.", tmap)
+    assert scrub.rehydrate("[[P_X]]", tmap) == alias
+
+
+def test_an_unreadable_held_folder_does_not_stop_the_briefing(monkeypatch):
+    from house import action_poller
+
+    sent = []
+    monkeypatch.setattr(g, "held_notice", lambda: (_ for _ in ()).throw(PermissionError("held")))
+    monkeypatch.setattr(action_poller.ha, "call_service", lambda *a: sent.append(a[2]["message"]))
+    monkeypatch.setattr(action_poller, "db", lambda: MagicMock())
+    monkeypatch.setattr(action_poller.events, "emit", lambda *a, **k: None)
+    action_poller._execute("x", {"action": {
+        "action_type": "send_briefing", "entity": "[[P_DAD]]", "why": "w", "message": "Good morning."}}, TMAP)
+    assert sent == ["Good morning."]

@@ -121,7 +121,12 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
             else f"hearthbeat → {a.get('entity')}"
         )
         # Written by the house, not the model.
-        notice, told = mail_guard.held_notice() if atype == "send_briefing" else ("", [])
+        notice, told = "", []
+        if atype == "send_briefing":
+            try:
+                notice, told = mail_guard.held_notice()
+            except OSError as e:        # an unreadable folder must not stop the briefing
+                print(f"[poller] held-mail notice failed: {e}")
         notice = f"\n\n{notice}" if notice else ""
         ha.call_service("notify", config.NOTIFY_SERVICE, {
             "title": title,

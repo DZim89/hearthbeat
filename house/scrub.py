@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,13 +78,27 @@ class TokenMap:
         return frozenset(e.token for e in self.entries)
 
 
+_APOSTROPHES = ("'", "\u2019", "\u2018", "\u02bc", "\u00b4", "`", " \u0301")   # the last: NFKC of \u00b4
+
+
+def _spellings(alias: str) -> list[str]:
+    """The alias as written, then the other ways the same name can be encoded:
+    composed or decomposed accents, and any kind of apostrophe."""
+    marks = "|".join(map(re.escape, _APOSTROPHES))
+    out = [alias]
+    for form in ("NFC", "NFD", "NFKC"):
+        for mark in _APOSTROPHES:
+            out.append(re.sub(marks, mark, unicodedata.normalize(form, alias)))
+    return list(dict.fromkeys(out))
+
+
 def load_map(path: str | Path) -> TokenMap:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     entries = [
         MapEntry(
             token=e["token"],
             kind=e.get("kind", "other"),
-            aliases=list(e.get("aliases", [])),
+            aliases=[s for a in e.get("aliases", []) for s in _spellings(a)],
             entity_ids=dict(e.get("entity_ids", {})),
         )
         for e in data["entries"]

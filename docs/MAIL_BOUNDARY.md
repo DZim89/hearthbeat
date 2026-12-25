@@ -37,8 +37,13 @@ never as quoted text.
 - It does not catch every injection. The rules know known shapes, and a small
   model can be talked round. What a missed one could achieve is limited by the
   action whitelist and by permission slips, which do not depend on this file.
-- A bare address with a rare ending and no path, like `home.it`, is not treated
-  as a link, because it is usually a missing space.
+- A bare address with a rare ending and no path, like `home.it`, or with a
+  capitalised word as its ending, like `Friday.School`, is not treated as a link,
+  because it is usually a missing space.
+- It does not open attached files, such as a flyer in PDF. The agent is told that
+  there was one. A mail forwarded as a file is read like any other.
+- Only the first 6,000 characters of an email are used, and the agent is told
+  when the rest was cut.
 - Text hidden any other way, such as moved off the page, counts as visible. It
   goes through the rules and the model, and can be sent, like any other text.
 - It is not a browser. Styles it cannot be sure about are meant to count as

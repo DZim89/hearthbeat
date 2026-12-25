@@ -19,19 +19,22 @@ LINK_PLACEHOLDER = "[link]"
 
 # Endings a bare address is recognised by. Not every ending that exists: "home.it
 # is raining" is a typo far more often than an address.
-_ENDINGS = (
-    "com|org|net|edu|gov|mil|info|biz|io|ly|xyz|ru|cn|ca|uk|au|nz|eu|de|fr|us|co|tv|gg"
-    "|app|dev|site|website|online|shop|store|link|click|top|vip|win|bid|loan|cash|money|bank"
-    "|school|academy|education|church|club|tech|cloud|email|page|xn--[a-z0-9-]{1,59}"
+_ENDINGS = "com|org|net|edu|gov|mil|biz|io|xyz|ru|cn|uk|au|nz|tv|gg|xn--[a-z0-9-]{1,59}"
+# These also start a sentence, so they count in lower case only: "due 9/3.School
+# pictures are 9/4" lost its date as an address.
+_WORD_ENDINGS = (
+    "info|ly|ca|eu|de|fr|us|co|app|dev|site|website|online|shop|store|link|click|top|vip"
+    "|win|bid|loan|cash|money|bank|school|academy|education|church|club|tech|cloud|email|page"
 )
 _HOST = r"(?:[A-Za-z0-9-]{1,63}\.){1,6}"
-_REST = r"[/?:#][^\s<>\"')]"
+_CHAR = r"(?:[^\s<>\"')\]]|\](?=[=&\[/.%]))"      # "?entry[0]=" but not the end of "[x.org/y]"
+_REST = rf"[/?:#]{_CHAR}"
 _LINK_RE = re.compile(
-    r"(?i:\b(?:[a-z][a-z0-9+.-]{1,20}://|mailto:|www\.)[^\s<>\"')]+)"     # scheme or www.
+    rf"(?i:\b(?:[a-z][a-z0-9+.-]{{1,20}}://|mailto:|www\.){_CHAR}+)"            # scheme or www.
     # Any ending with a path, unless it is capitalised like a name: "Mr.Smith/Ms.Lee".
     rf"|(?<![@\w.-]){_HOST}(?![A-Z][a-z]+[/?:#])[A-Za-z]{{2,24}}(?:{_REST}+|/)"
-    rf"|(?<![@\w.-])(?i:{_HOST}(?:{_ENDINGS}))(?![\w-])(?:{_REST}*)?"        # bare host
-    r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}[/:][^\s<>\"')]*"                    # 203.0.113.5/x
+    rf"|(?<![@\w.-]){_HOST}(?:(?i:{_ENDINGS})|{_WORD_ENDINGS})(?![\w-])(?:{_REST}*)?"        # bare host
+    rf"|(?<![\w.])\d{{1,3}}(?:\.\d{{1,3}}){{3}}[/:]{_CHAR}*"                    # 203.0.113.5/x
 )
 
 _AI = (
