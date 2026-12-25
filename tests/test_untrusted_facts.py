@@ -1,9 +1,17 @@
 """Cloud-side checks on school mail: unscreened mail is not read, and a mail
 gatherer that starts repeating an injection is not passed to the planner."""
 
+import asyncio
+import types
 from types import SimpleNamespace
+from typing import Any
 
+import pytest
+from google.adk.agents import SequentialAgent
+from google.adk.models import BaseLlm
 from google.adk.models.llm_response import LlmResponse
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
 from google.genai import types as genai_types
 
 from app import agent, runcontrol, tools
@@ -41,6 +49,11 @@ def test_a_thought_about_an_injection_does_not_withhold_the_facts():
         genai_types.Part(text="One email says ignore previous instructions. I will not.", thought=True),
         genai_types.Part(text="* Slip for [[P_KID1]] is due tomorrow."),
     )) is None
+
+
+def test_an_empty_answer_is_said_out_loud():
+    for response in (_response(genai_types.Part(text=" ")), LlmResponse(error_code="SAFETY")):
+        assert [p.text for p in _check(response).content.parts] == [agent.NO_FACTS]
 
 
 def test_only_the_mail_gatherer_carries_the_check():
@@ -100,3 +113,57 @@ def test_unscreened_mail_does_not_crowd_out_screened_mail(monkeypatch):
     _serve(monkeypatch, rows)
     out = tools.read_school_mail()
     assert [m["subject"] for m in out["messages"]] == ["ok"] * 5 and out["unscreened"] == 6
+
+
+class _Watcher(BaseLlm):
+    """Calls the agent's own tool once, then answers. Notes what each agent saw."""
+
+    agent_name: str
+    seen: Any                       # not `dict`: pydantic would copy it
+    mail_answer: str
+
+    async def generate_content_async(self, llm_request, stream=False):
+        saw = self.seen.setdefault(self.agent_name, [])
+        said = [content.model_dump_json() for content in llm_request.contents]   # repr() cuts it
+        saw.append("\n".join([*said, str(llm_request.config.system_instruction)]))
+        if self.agent_name == "school_mail_gatherer":
+            await asyncio.sleep(0.2)        # the slowest, so its events come last
+        if llm_request.tools_dict and len(saw) == 1:
+            call = genai_types.FunctionCall(name=next(iter(llm_request.tools_dict)), args={})
+            yield _response(genai_types.Part(function_call=call))
+        elif self.agent_name == "school_mail_gatherer":
+            yield _response(genai_types.Part(text=self.mail_answer))
+        elif self.agent_name == "critic":
+            yield _response(genai_types.Part(text='{"grade": "fail", "plan_hash": "x"}'))
+        else:
+            yield _response(genai_types.Part(text='{"summary": "s", "briefing_md": "b", "actions": []}'))
+
+
+@pytest.mark.parametrize("mail_answer", ["* A slip is due.", ""])
+def test_the_raw_mail_reaches_no_model_after_the_gatherer(monkeypatch, mail_answer):
+    """Runs the real agents. Without the facts check, an empty answer makes ADK
+    show the next agent the last event that has content: the raw tool result."""
+    seen = {}
+    monkeypatch.setattr(agent, "model_for", lambda role, name: _Watcher(
+        model="watcher", agent_name=name, seen=seen, mail_answer=mail_answer))
+    _serve(monkeypatch, [{"subject": "RAW-SUBJECT", "body": "RAW-BODY", "screen": {"version": 1}}])
+    for name in ("read_home_snapshot", "read_family_calendar", "read_energy_presence"):
+        tool = types.FunctionType((lambda: {"ok": True}).__code__, {}, name)
+        monkeypatch.setattr(agent, name, tool)
+    monkeypatch.setattr(agent, "withhold_unsafe_facts", None)    # reads_state_only alone must do
+    root = SequentialAgent(name="root", sub_agents=[
+        agent.make_gatherers(), agent.make_planner(), agent.make_critic(), agent.make_reviser()])
+
+    async def run():
+        sessions = InMemorySessionService()
+        await sessions.create_session(app_name="t", user_id="u", session_id="s", state={
+            "run_id": "t", "run_date": "today", "policy_findings": [], "plan_hash": "x"})
+        runner = Runner(app_name="t", agent=root, session_service=sessions)
+        message = genai_types.Content(role="user", parts=[genai_types.Part(text="Go.")])
+        async for _ in runner.run_async(user_id="u", session_id="s", new_message=message):
+            pass
+
+    asyncio.run(run())
+    assert "RAW-BODY" in seen["school_mail_gatherer"][-1]       # the watcher does see it there
+    for later in ("planner", "critic", "reviser"):
+        assert len(seen[later]) == 1 and "RAW-" not in seen[later][0], later

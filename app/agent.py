@@ -60,9 +60,16 @@ WITHHELD_FACTS = (
 )
 
 
+NO_FACTS = (
+    "* No school mail facts came back this morning. "
+    "Tell the household lead to read the school inbox."
+)
+
+
 def withhold_unsafe_facts(callback_context, llm_response):
     """Pure code between the mail gatherer and the planner. If what the gatherer
-    wrote reads like an injection, the planner gets a fixed sentence instead."""
+    wrote reads like an injection, or is empty, the planner gets a fixed sentence
+    instead."""
     content = getattr(llm_response, "content", None)
     parts = (getattr(content, "parts", None) or []) if content else []
     # Thoughts are skipped because ADK never stores them in state.
@@ -72,6 +79,8 @@ def withhold_unsafe_facts(callback_context, llm_response):
     reasons = untrusted.scan(text) if text else []
     if untrusted.has_link(text):  # screened mail has none left to repeat
         reasons.append("link")
+    if not reasons and not text.strip() and not any(getattr(p, "function_call", None) for p in parts):
+        reasons.append("empty")
     if not reasons:
         return None
     active = ledger.active_for(str(callback_context.state.get("run_id", "")))
@@ -79,14 +88,22 @@ def withhold_unsafe_facts(callback_context, llm_response):
         active.emit_public("mail_facts_withheld", reasons=reasons)
     return llm_response.model_copy(update={
         "content": genai_types.Content(
-            role="model", parts=[genai_types.Part(text=WITHHELD_FACTS)]
+            role="model",
+            parts=[genai_types.Part(text=NO_FACTS if reasons == ["empty"] else WITHHELD_FACTS)],
         )
     })
 
 
-# READS_STATE_ONLY: by default ADK shows an agent every earlier event in the run,
-# including the raw read_school_mail result. The planner, critic and reviser get
-# their inputs through {state} in the instruction and nothing else.
+def reads_state_only(callback_context, llm_request):
+    """By default ADK shows an agent earlier events in the run, which can include
+    the raw read_school_mail result. include_contents="none" still passes on the
+    latest event that has content. The planner, critic and reviser get their
+    inputs through {state} in the instruction and nothing else."""
+    llm_request.contents = [genai_types.Content(
+        role="user", parts=[genai_types.Part(text="Do your part of today's run now.")]
+    )]
+
+
 GATHERED_FACTS = (
     "GATHERED FACTS\nDate of this run: {run_date}\nHome: {home_state}\nCalendar: {calendar}\n"
     "School mail: {school_mail}\nPresence/energy: {energy}"
@@ -184,7 +201,8 @@ def make_planner() -> Agent:
             "media_pause with why. Use ISO local times.\n\n" + TOKEN_RULES
             + "\n\n" + OUTSIDE_TEXT_RULES
         ),
-        include_contents="none",  # see READS_STATE_ONLY
+        include_contents="none",
+        before_model_callback=reads_state_only,
         output_schema=DayPlan,
         output_key="day_plan",
         generate_content_config=GENCFG_PLANNER,
@@ -208,7 +226,8 @@ def make_critic() -> Agent:
             "concretely. Echo the plan hash you were shown EXACTLY in plan_hash.\n\n"
             + OUTSIDE_TEXT_RULES
         ),
-        include_contents="none",  # see READS_STATE_ONLY
+        include_contents="none",
+        before_model_callback=reads_state_only,
         output_schema=Critique,
         output_key="critique",
         generate_content_config=GENCFG_TERSE,
@@ -232,7 +251,8 @@ def make_reviser() -> Agent:
             "was already clean. Output the complete revised DayPlan.\n\n"
             + TOKEN_RULES + "\n\n" + OUTSIDE_TEXT_RULES
         ),
-        include_contents="none",  # see READS_STATE_ONLY
+        include_contents="none",
+        before_model_callback=reads_state_only,
         output_schema=DayPlan,
         output_key="day_plan",
         generate_content_config=GENCFG_PLANNER,
