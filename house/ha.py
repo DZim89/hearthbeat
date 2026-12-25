@@ -39,7 +39,9 @@ def save_to_file(name: str, text: str) -> None:
     """Adds to a file in SAVED_DIR. It has real names in it, so only this user may read it."""
     config.SAVED_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-    with os.fdopen(os.open(config.SAVED_DIR / name, flags, 0o600), "a", encoding="utf-8") as f:
+    path = config.SAVED_DIR / name
+    with os.fdopen(os.open(path, flags, 0o600), "a", encoding="utf-8") as f:
+        os.chmod(path, 0o600)           # a file that was already there keeps its own mode
         f.write(text + "\n")
 
 

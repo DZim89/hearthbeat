@@ -85,4 +85,4 @@ def main() -> dict[str, str]:
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(any(result.startswith("failed") for result in main().values()))

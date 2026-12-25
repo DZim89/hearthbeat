@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import textwrap
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -171,6 +172,10 @@ def test_the_same_steps_do_send_when_it_is_off(wire, monkeypatch, tmp_path):
 
 
 def test_what_is_saved_is_what_would_have_been_sent(wire, tmp_path):
+    (tmp_path / "saved").mkdir()
+    old = tmp_path / "saved" / f"messages-{date.today()}.jsonl"
+    old.touch()
+    old.chmod(0o644)
     data = {"title": "Jórdan", "message": "Hi", "data": {"actions": [{"action": "HEARTH_X", "title": "Approve"}]}}
     assert ha.call_service("notify", "mobile_app_test", data) == []
     (row,) = _saved(tmp_path)
@@ -257,7 +262,8 @@ def test_the_setting_reaches_the_switch(setting, on):
     env = {k: v for k, v in os.environ.items() if k not in ("SAVE_ONLY", "SAVED_DIR")} | {"SAVED_DIR": ""}
     env |= {"SAVE_ONLY": setting} if setting else {}
     shown = subprocess.run(
-        [sys.executable, "-c", "from house import config; print(config.SAVE_ONLY, config.SAVED_DIR.name)"],
+        [sys.executable, "-c", "import dotenv; dotenv.load_dotenv = lambda *a: None\n"     # not this machine's settings
+         "from house import config; print(config.SAVE_ONLY, config.SAVED_DIR.name)"],
         cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
     assert shown.split() == [on, "saved"]
 
@@ -356,6 +362,15 @@ def test_one_look_goes_on_when_home_assistant_fails_halfway(wire, no_cloud, tmp_
     outcome = look.main()
     assert outcome[SNAP].startswith(snapshot) and outcome[TOMORROW] == "3 lines saved"
     assert broken in _only(tmp_path, "requests")
+
+
+@pytest.mark.parametrize("answer, code", [(None, 0), (500, 1)])
+def test_one_look_says_in_its_exit_code_that_a_part_failed(wire, no_cloud, answer, code):
+    wire.answer, wire.broken = answer, "calendars/calendar.hearthbeat_family"
+    source = (ROOT / "house" / "look.py").read_text(encoding="utf-8").partition('if __name__ == "__main__":')[2]
+    with pytest.raises(SystemExit) as stop:
+        exec(textwrap.dedent(source), vars(look))
+    assert int(stop.value.code) == code
 
 
 def test_two_looks_in_a_row_do_not_share_a_file(wire, no_cloud, tmp_path):

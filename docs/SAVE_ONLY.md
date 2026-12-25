@@ -15,7 +15,7 @@ through the same [privacy steps](MAIL_BOUNDARY.md), and writes three files to `d
 | File | What is in it |
 |---|---|
 | `snapshot-….json` | what the cloud would get, with the names on your token map replaced |
-| `messages-….jsonl` | the evening message as your phone would show it |
+| `messages-….jsonl` | the evening message as your phone would show it, if you had not been told anything on earlier evenings |
 | `requests-….txt` | every request it made to Home Assistant |
 
 Read the snapshot first. Calendar titles and what is playing also go through the local model, but the names
