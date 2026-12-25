@@ -102,8 +102,9 @@ class House:
         for _ in range(times):
             poller.cycle()
 
-    def queue(self, text="Dinner at 6 tonight?", target=GRANDMA, run_id="test"):
+    def queue(self, text="Dinner at 6 tonight?", target=GRANDMA, run_id=None):
         self.n += 1
+        run_id = run_id or f"{self.now.astimezone(NOON.tzinfo).date()}"
         key = f"a{self.n}"
         self.db[poller.ACTIONS][key] = {
             "status": "awaiting_approval", "sensitive": True, "run_id": run_id, "action": {
@@ -280,7 +281,8 @@ def test_the_day_is_the_households_day_not_utc(house):
 
 def test_a_message_from_an_older_day_is_asked_about(house):
     house.trusted()
-    assert house.status(house.message("Pick up at 3 today?", run_id="2027-03-01")) == "awaiting_approval"
+    for run_id in ("2027-03-01", "manual-dinner", "2027-03-04"):
+        assert house.status(house.message("Pick up at 3 today?", run_id=run_id)) == "awaiting_approval"
     assert house.status(house.message(run_id="2027-03-03")) == "done"
 
 
@@ -349,6 +351,18 @@ def test_when_the_file_cannot_be_written_it_asks(house, monkeypatch):
     monkeypatch.setattr(trust, "_save", lambda data: (_ for _ in ()).throw(OSError("full")))
     assert house.status(house.message()) == "awaiting_approval"
     assert house.titled("permission slip") and not house.titled("→")
+
+
+def test_two_pollers_send_one_a_day_between_them(house):
+    house.trusted()
+    action = house.db[poller.ACTIONS][house.queue()]["action"]
+    before = config.TRUST_PATH.read_text()
+    trust.mark_sending("one", action, POLICY, house.now)
+    config.TRUST_PATH.write_text(before)                        # what the other poller had read
+    with pytest.raises(OSError):
+        trust.mark_sending("two", action, POLICY, house.now)
+    trust.mark_sending("three", action, POLICY, house.now + timedelta(days=1))
+    assert len(list(config.TRUST_PATH.parent.glob("*.sent"))) == 1
 
 
 def test_a_long_message_still_fits_a_notification(house):
@@ -459,7 +473,8 @@ def test_the_bridge_keeps_two_quick_taps(house):
     from house import setup_ha
     from_docs = yaml.safe_load((ROOT / "docs" / "ha_automation.yaml").read_text())
     for steps in (from_docs["actions"], setup_ha.AUTOMATION["actions"]):
-        assert "in ['', 'unknown']" in steps[0]["wait_template"] and steps[1]["action"] == "input_text.set_value"
+        assert "in ['', 'unknown']" in steps[0]["wait_template"] and "timeout" not in steps[0]
+        assert steps[1]["action"] == "input_text.set_value"
 
 
 def test_buttons_fit_the_home_assistant_helper():
