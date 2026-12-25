@@ -87,7 +87,7 @@ def allows(doc: dict[str, Any], policy: Policy, tmap: scrub.TokenMap, now: datet
             or (row.get("last_sent") or "") >= today.isoformat()
             or row.get("report")                    # first tell the lead about the last one
             or policy.in_quiet_hours(now)
-            or not briefings.is_todays(str(doc.get("run_id", "")), today)
+            or str(doc.get("run_id"))[:10] != today.isoformat()     # a hand-named run has no day to check
         ):
             return False
         text = f"{action.get('title') or ''} {action['message']}"
@@ -114,6 +114,12 @@ def mark_sending(action_id: str, action: dict[str, Any], policy: Policy, now: da
     kind = kind_of(action["action_type"], action["entity"])
     if not _is_trusted(kind, data[kind], policy, now):
         raise ValueError("no longer trusted")
+    # Creating a file works for one process only, so two pollers cannot both send.
+    day = config.TRUST_PATH.with_name(f"trust-{_id(kind)}-{now.astimezone(policy.tz).date()}.sent")
+    os.close(os.open(day, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    for old in day.parent.glob(f"trust-{_id(kind)}-*.sent"):
+        if old.name < day.name:
+            old.unlink(missing_ok=True)
     data[kind].update(
         last_sent=now.astimezone(policy.tz).date().isoformat(), last_id=action_id,
         report={"message": str(action["message"])[:500], "sure": False})

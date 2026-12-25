@@ -20,7 +20,7 @@ approvals in a row, Hearthbeat asks once whether it may send that kind by itself
 ## Even with trust, the house still asks when
 
 - one was already sent today
-- it is quiet hours, or the message is from an older day
+- it is quiet hours, or the message is not from a run dated today
 - the last one has not been reported to the lead yet, or the phone buttons cannot be read
 - the message is about money or an adult matter, like a hospital
 - it holds a link or anything that reads like an instruction to an AI
@@ -39,7 +39,8 @@ checks its own file and asks instead.
 
 Install the approval bridge again (`docs/ha_automation.yaml`, or `python -m
 house.setup_ha`). The new one waits for the last tap to be read. With the old one,
-two quick taps can lose the first, which may be "Ask me again".
+two quick taps can lose the first, which may be "Ask me again". Taps that wait are kept in Home Assistant's
+memory, so restarting it while the house program is off loses them.
 
 ## What this does not do
 

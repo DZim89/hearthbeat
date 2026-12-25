@@ -19,6 +19,7 @@ AUTOMATION = {
     "alias": "hearthbeat approval bridge",
     "description": "Copies tapped hearthbeat notification actions into the helper the poller polls.",
     "mode": "queued",
+    "max": 50,
     "triggers": [{"trigger": "event", "event_type": "mobile_app_notification_action"}],
     "conditions": [
         {
@@ -28,11 +29,9 @@ AUTOMATION = {
     ],
     "actions": [
         # The helper holds one tap. Wait until the poller has taken the last one,
-        # or two quick taps would lose the first, which may be a "no".
+        # however long it was away, or a second tap would wipe out a "no".
         {
             "wait_template": f"{{{{ states('{config.APPROVAL_HELPER}') in ['', 'unknown'] }}}}",
-            "timeout": "00:02:00",
-            "continue_on_timeout": True,
         },
         {
             "action": "input_text.set_value",
