@@ -18,11 +18,13 @@ import json
 import time
 from datetime import datetime, timezone
 
+import httpx
 from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import ACTIONS, SLIPS, db
-from house import briefings, config, events, ha, mail_guard, scrub
+from house import briefings, config, events, ha, mail_guard, scrub, trust
+from house.lock import locked
 
 APPROVE_PREFIX = "HEARTH_APPROVE_"
 DENY_PREFIX = "HEARTH_DENY_"
@@ -66,29 +68,47 @@ def _claim(ref) -> bool:
     return _run(tx)
 
 
-def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
+def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = False) -> None:
     policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
-    action_tok = doc.get("action") or {}
-    human_approved = False
-    if doc.get("sensitive"):
+    raw_action = doc.get("action")
+    action_tok = raw_action if isinstance(raw_action, dict) else {}
+    atype_tok = str(action_tok.get("action_type", ""))
+    spec = policy.action_spec(atype_tok) or {}
+    # Derive sensitivity locally from the action + policy too — a compromised
+    # cloud must not bypass the permission-slip gate by clearing doc["sensitive"].
+    is_sensitive = (
+        bool(doc.get("sensitive"))
+        or bool(action_tok.get("sensitive"))
+        or (action_tok.get("entity") in spec.get("sensitive_targets", []))
+    )
+    human_approved = trusted = False
+    now = datetime.now(policy.tz)
+    if is_sensitive:
         # The house trusts the PERMISSION SLIP, not a cloud-writable status
         # field: a sensitive action executes only if its slip was decided by a
         # known consent channel. (Threat model: compromised cloud must not be
         # able to fabricate human approval.)
         slip = db().collection(SLIPS).document(doc_id).get().to_dict() or {}
-        if slip.get("status") != "approved" or slip.get("decided_via") not in (
+        trusted = slip.get("status") == "approved" and slip.get("decided_via") == "earned_trust"
+        if trusted and trust.was_sent(doc_id):
+            # Requeued after a crash. It went out, or may have, and the lead is told.
+            db().collection(ACTIONS).document(doc_id).update({"status": "done", "result": "ok"})
+            return
+        if trusted and not (stop_heard and trust.allows(doc, policy, tmap, now)):
+            # The slip only claims trust. The house's own file says no, so ask.
+            _ask_after_all(doc_id)
+            return
+        if not trusted and (slip.get("status") != "approved" or slip.get("decided_via") not in (
             "ha_mobile", "console", "judge_auto",
-        ):
+        )):
             db().collection(ACTIONS).document(doc_id).update(
                 {"status": "refused_by_house", "result": "slip_not_verified"}
             )
             events.emit("action_refused_by_house", action_id=doc_id,
                         rules=["slip_not_verified"])
             return
-        human_approved = True
-    violations = policy.check_action(
-        action_tok, now=datetime.now(policy.tz), human_approved=human_approved
-    )
+        human_approved = not trusted
+    violations = policy.check_action(action_tok, now=now, human_approved=human_approved)
     if violations:
         db().collection(ACTIONS).document(doc_id).update(
             {"status": "refused_by_house", "result": ",".join(violations)}
@@ -97,9 +117,18 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
         return
 
     a = _rehydrate_action(action_tok, tmap)   # tokens -> real, ONLY here, in-house
-    domain, service = doc.get("ha_domain", ""), doc.get("ha_service", "")
     atype = a.get("action_type")
+    # Derive HA domain/service from local policy, never from cloud-writable doc fields.
+    domain = str(spec.get("ha_domain", ""))
+    service = str(spec.get("ha_service", ""))
 
+    if trusted:
+        try:
+            trust.mark_sending(doc_id, action_tok, policy, now)
+        except (OSError, ValueError, KeyError) as e:
+            print(f"[poller] cannot send without asking: {type(e).__name__}")
+            _ask_after_all(doc_id)
+            return
     if atype == "media_pause":
         ha.call_service(domain, service, {"entity_id": a["entity"]})
     elif atype == "calendar_create_event":
@@ -136,6 +165,9 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
     else:  # policy already refused unknown types; belt and suspenders
         raise ValueError(f"no executor for action_type {atype!r}")
 
+    if trusted:                         # before the cloud update, which can fail
+        trust.mark_sent(doc_id)
+        _report_trusted(tmap)
     db().collection(ACTIONS).document(doc_id).update(
         {"status": "done", "finished_at": firestore.SERVER_TIMESTAMP, "result": "ok"}
     )
@@ -145,12 +177,34 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
         briefings.deliver(doc, policy, tmap)
 
 
-def _notify_slips(tmap: scrub.TokenMap) -> None:
+def _ask_after_all(doc_id: str) -> None:
+    db().collection(SLIPS).document(doc_id).update(
+        {"status": "pending", "decided_via": "", "ask_lead": True})     # or it could go round forever
+    db().collection(ACTIONS).document(doc_id).update({"status": "awaiting_approval"})
+
+
+def _report_trusted(tmap: scrub.TokenMap) -> None:
+    """Tell the lead what went out without asking. Tried again every cycle until
+    it arrives, and nothing else goes out that way before it has. Never raises."""
+    try:
+        for kind, message in trust.reports():
+            ha.call_service("notify", config.NOTIFY_SERVICE, _rehydrate_value(message, tmap))
+            trust.reported(kind)
+    except Exception as e:  # noqa: BLE001
+        print(f"[poller] a report is still waiting: {type(e).__name__}")
+
+
+def _notify_slips(tmap: scrub.TokenMap, stop_heard: bool = False) -> None:
+    policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
     for snap in db().collection(SLIPS).where("status", "==", "pending").get():
         s = snap.to_dict() or {}
         message = scrub.rehydrate(str(s.get("message", "")), tmap)
         target = scrub.rehydrate(str(s.get("target", "")), tmap)
         try:
+            action = db().collection(ACTIONS).document(snap.id).get().to_dict() or {}
+            if stop_heard and not s.get("ask_lead") and trust.allows(action, policy, tmap, datetime.now(policy.tz)):
+                _decide(snap.id, True, "earned_trust")
+                continue
             ha.call_service("notify", config.NOTIFY_SERVICE, {
                 "title": "hearthbeat · permission slip",
                 "message": f"Send to {target}: “{message[:200]}”",
@@ -176,31 +230,63 @@ def _decide(slip_id: str, approved: bool, via: str) -> None:
     if not s or s.get("status") in ("approved", "denied", "done"):
         return
     status = "approved" if approved else "denied"
-    slip_ref.update(
-        {"status": status, "decided_at": firestore.SERVER_TIMESTAMP, "decided_via": via}
-    )
-    db().collection(ACTIONS).document(s["action_id"]).update({"status": status})
+    batch = db().batch()                # both or neither, or the message is stranded
+    batch.update(slip_ref, {"status": status, "decided_at": firestore.SERVER_TIMESTAMP, "decided_via": via})
+    batch.update(db().collection(ACTIONS).document(s["action_id"]), {"status": status})
+    batch.commit()
     events.emit("slip_decided", slip_id=slip_id, decision=status, via=via)
     print(f"[poller] slip {slip_id}: {status} via {via}")
+    if via == "ha_mobile":              # only a tap the house itself saw earns trust
+        _count_towards_trust(s, approved)
 
 
-def _check_approval_helper() -> None:
+def _count_towards_trust(slip: dict, approved: bool) -> None:
+    policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
+    kind = trust.record(slip, approved, policy, datetime.now(policy.tz))
+    if kind is None:
+        return
+    tmap = scrub.load_map(config.TOKEN_MAP_PATH)
+    try:
+        ha.call_service("notify", config.NOTIFY_SERVICE,
+                        _rehydrate_value(trust.offer_message(kind, policy), tmap))
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        trust.not_offered(kind)         # it surely never arrived. Any other error may have.
+        raise
+    events.emit("trust_offered", kind=kind)
+
+
+def _answer_about_trust(tap: str) -> None:
+    policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
+    said = trust.answer(tap, policy, datetime.now(policy.tz))
+    if said is None:
+        return
+    ha.call_service("notify", config.NOTIFY_SERVICE, {
+        "title": "hearthbeat", "message": scrub.rehydrate(said, scrub.load_map(config.TOKEN_MAP_PATH))})
+    events.emit("trust_answered", answer=tap.rpartition("_")[0])
+
+
+def _check_approval_helper() -> bool:
+    """Act on taps, and clear any that mean nothing here, because the next one
+    waits behind it. True only if the helper works and is empty."""
     # Drain up to 3 taps per cycle — the helper is a single slot, so clear and
     # re-read in case two notifications were answered inside one poll window.
     for _ in range(3):
         state = ha.get_state(config.APPROVAL_HELPER)
         if not state:
-            return
+            return False
         value = str(state.get("state", ""))
         if value.startswith(APPROVE_PREFIX):
             _decide(value.removeprefix(APPROVE_PREFIX), True, "ha_mobile")
         elif value.startswith(DENY_PREFIX):
             _decide(value.removeprefix(DENY_PREFIX), False, "ha_mobile")
-        else:
-            return
+        elif value.startswith((trust.YES, trust.NO, trust.STOP)):
+            _answer_about_trust(value)
+        elif not value.startswith("HEARTH_"):
+            return value in ("", "unknown")     # empty and working, unlike "unavailable"
         ha.call_service(
             "input_text", "set_value", {"entity_id": config.APPROVAL_HELPER, "value": ""}
         )
+    return False                        # there may be more taps waiting behind these
 
 
 def _requeue_stale_claims() -> None:
@@ -242,6 +328,13 @@ def _tell_about_held_mail() -> None:
 
 
 def cycle() -> None:
+    """One round. A second poller on this machine waits its turn, so it can
+    neither count a tap twice nor clear one that it has not read."""
+    with locked(config.POLLER_LOCK):
+        _cycle()
+
+
+def _cycle() -> None:
     # First, and on its own: it needs only local files and Home Assistant, so a
     # cloud outage (which also stops briefings) must not stop it.
     try:
@@ -249,19 +342,25 @@ def cycle() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[poller] held-mail notice failed: {e}")
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
+    # Taps before sends: "Ask me again" must win over a message that is ready to go.
+    stop_heard = False
+    try:
+        stop_heard = _check_approval_helper()
+    except Exception as e:  # noqa: BLE001
+        print(f"[poller] approval helper read failed: {e}")
+    _report_trusted(tmap)
     for snap in db().collection(ACTIONS).where("status", "==", "approved").get():
         if _claim(snap.reference):
             try:
-                _execute(snap.id, snap.reference.get().to_dict() or {}, tmap)
+                _execute(snap.id, snap.reference.get().to_dict() or {}, tmap, stop_heard)
             except Exception as e:  # noqa: BLE001
                 snap.reference.update({"status": "failed", "result": str(e)[:300]})
                 events.emit("action_failed", action_id=snap.id, error=str(e)[:200])
                 print(f"[poller] {snap.id} failed: {e}")
-    _notify_slips(tmap)
     try:
-        _check_approval_helper()
+        _notify_slips(tmap, stop_heard)
     except Exception as e:  # noqa: BLE001
-        print(f"[poller] approval helper read failed: {e}")
+        print(f"[poller] slips not read: {e}")
     try:
         _requeue_stale_claims()
     except Exception as e:  # noqa: BLE001

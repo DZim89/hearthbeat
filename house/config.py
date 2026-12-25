@@ -58,6 +58,9 @@ MEMBERS_PATH = Path(
         else REPO_ROOT / "config" / "members.local.yaml"
     )
 )
+# Which messages the lead lets the house send without asking (house/trust.py).
+TRUST_PATH = Path(os.environ.get("TRUST_PATH", REPO_ROOT / "data" / "trust.json"))
+POLLER_LOCK = REPO_ROOT / "data" / "poller.lock"
 PREVIEW_DIR = Path(os.environ.get("PREVIEW_DIR", REPO_ROOT / "data" / "briefing_previews"))
 
 # HA notify service that reaches the household lead's phone (companion app),
