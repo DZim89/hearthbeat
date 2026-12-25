@@ -133,6 +133,8 @@ def _declared(css: str) -> dict[str, str]:
     for line in _no_comments(css).lower().split(";"):
         name, _, value = line.partition(":")
         name, (value, *mark) = name.strip(), value.split("!", 1)
+        if name == "all" and mark:           # beats later rules too: not certain
+            return {}
         if mark and mark[0].strip() == "important":
             important.add(name)
         elif mark or name in important:      # "0 !imp" is ignored by a browser too
@@ -487,16 +489,16 @@ def _readable(text: str, limit: int, one_line: bool = False) -> str:
     return text
 
 
-def _outgoing(text: str, tmap: scrub.TokenMap, limit: int) -> tuple[str, int]:
+def _outgoing(text: str, tmap: scrub.TokenMap) -> tuple[str, int]:
     """(the text that may leave, names replaced): no links, no token syntax, no
     markers. Family names are replaced BEFORE a marker goes, whether it stood
     between two words ("Sam|Grade") or split one ("Ri|ley"). deep_scrub then
-    runs again."""
+    runs again. Not cut again: tokens can be longer than the names they replace."""
     text = re.sub(r"\]{2,}", ")", re.sub(r"\[{2,}", "(", untrusted.strip_links(text)))
     text, hits = scrub.apply_map(text, tmap, gap=untrusted.GAP)
     text = untrusted.strip_links(text.replace(untrusted.GAP, ""))    # "ev|il.com/pay"
     text = text.replace("[[link]", "[link]").replace("[link]]", "[link]")
-    return text.strip()[:limit], hits
+    return text.strip(), hits
 
 
 def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
@@ -520,9 +522,9 @@ def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
     verdict, tier = model_verdict(f"{subject}\n\n{body}".replace(untrusted.GAP, ""))
     if verdict != "clean":
         return Screened("", "", ["model_flagged"], tier)
-    subject, subject_hits = _outgoing(subject, tmap, MAX_SUBJECT)
+    subject, subject_hits = _outgoing(subject, tmap)
     cut = len(untrusted.canonicalize(mail.body)[0].strip()) > MAX_BODY
-    body, body_hits = _outgoing(body, tmap, MAX_BODY)
+    body, body_hits = _outgoing(body, tmap)
     note = "\n(The end of this email was cut off. A person should read the rest.)" * cut
     if mail.attachments:
         note += "\n(This email has attached files that were not read.)"
@@ -532,8 +534,31 @@ def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
 # ---- telling a person ------------------------------------------------------
 
 _SET_ASIDE = ("held", "failed")
-_held_in_place: set[Path] = set()   # held, but the file would not move
-_told_in_place: set[Path] = set()   # told about, but the file would not move
+# Files that would not move: path -> (what the file held, has a person been told).
+# Another mail can take the same name, so a path alone proves nothing.
+_stuck: dict[Path, tuple[str, bool]] = {}
+
+
+def _digest(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "unreadable"
+
+
+def was_told(path: Path) -> bool:
+    return _stuck.get(path) == (_digest(path), True)
+
+
+def set_aside_in_place(path: Path) -> None:
+    """Held or failed, but the file would not move. A person is still told."""
+    if not was_told(path):
+        _stuck[path] = (_digest(path), False)
+
+
+def forget(path: Path) -> None:
+    """The file has moved, or another mail now has its name."""
+    _stuck.pop(path, None)
 
 
 def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
@@ -541,13 +566,13 @@ def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
     aside that nobody has been told about yet, from local folders only. Carries
     no sender or subject, since either could be the attack."""
     cutoff = time.time() - older_than_s
-    waiting = sorted(_held_in_place.copy())
+    waiting = [path for path, state in sorted(_stuck.items()) if state == (_digest(path), False)]
     for folder in _SET_ASIDE:
         waiting += sorted((config.WATCH_DIR / folder).glob("*.eml"))
     files = []
     for path in waiting:
         try:
-            if path not in _told_in_place and path.stat().st_mtime <= cutoff:
+            if not was_told(path) and path.stat().st_mtime <= cutoff:
                 files.append(path)
         except FileNotFoundError:       # moved just now, by a person or by us
             continue
@@ -559,26 +584,17 @@ def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
     return f"{what} in your own inbox.", files
 
 
-def held_but_not_moved(path: Path) -> None:
-    """So that a person is still told about it."""
-    _held_in_place.add(path)
-
-
-def forget(path: Path) -> None:
-    """The file has moved, or another mail now has its name."""
-    _held_in_place.discard(path)
-    _told_in_place.discard(path)
-
-
 def mark_told(files: list[Path]) -> None:
     """Only after the notification went out. Until then every notice repeats.
     A file that cannot be moved is remembered instead, until the next restart."""
     for path in files:
+        if path in _stuck and _stuck[path][0] != _digest(path):
+            continue                  # a new mail took the name: not this one
         try:
             shelve(path, "told")
             forget(path)
         except OSError as e:
-            _told_in_place.add(path)
+            _stuck[path] = (_digest(path), True)
             print(f"[mail_guard] could not mark a held email as told: {e}")
 
 

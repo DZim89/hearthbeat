@@ -21,7 +21,7 @@ from house.privacy_gateway import deep_scrub
 
 
 class NotMoved(Exception):
-    """The mail was dealt with, sent or held; only moving its file failed.
+    """The mail was sent, held or given up on; only moving its file failed.
     Later tries just move it. Screening it again could end differently."""
 
     def __init__(self, doc_id: str, folder: str):
@@ -31,11 +31,12 @@ class NotMoved(Exception):
 
 def _finish(path: Path, doc_id: str, folder: str) -> None:
     try:
-        mail_guard.shelve(path, folder)
+        # A person can have been told about a mail while its file was stuck.
+        mail_guard.shelve(path, "told" if mail_guard.was_told(path) else folder)
         mail_guard.forget(path)
     except OSError as e:
-        if folder == "held":
-            mail_guard.held_but_not_moved(path)
+        if folder != "processed":
+            mail_guard.set_aside_in_place(path)
         raise NotMoved(doc_id, folder) from e
 
 
@@ -123,12 +124,17 @@ def ingest_waiting(retries: dict[str, tuple], now: float) -> None:
             print(f"[ingest] a mail failed (try {tries}/{MAX_TRIES}): {type(e).__name__}: {e}")
             if tries < MAX_TRIES or done:
                 continue      # sent mail never goes to failed/: nobody has to read it
-            try:
-                mail_guard.shelve(path, "failed")  # a person is told: held_notice()
+            if tries == MAX_TRIES:
                 events.emit("school_mail_failed", tries=tries, error=type(e).__name__)
+            try:              # a person is told: held_notice()
+                doc_id = _doc_id(path.read_bytes())
+                _finish(path, doc_id, "failed")
                 retries.pop(str(path), None)
-            except OSError as move_error:
-                print(f"[ingest] could not set the mail aside, will retry: {move_error}")
+            except NotMoved as stuck:
+                retries[str(path)] = (tries, now + _wait_after(tries), (stuck.doc_id, "failed"))
+            except OSError as unreadable:
+                mail_guard.set_aside_in_place(path)
+                print(f"[ingest] could not read a mail to set it aside: {unreadable}")
 
 
 def main() -> None:
