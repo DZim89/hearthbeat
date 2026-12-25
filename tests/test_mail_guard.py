@@ -242,7 +242,8 @@ def test_text_a_reader_can_see_is_not_dropped(css, element):
     "position:absolute;clip:rect(0px,500px,500px,0px)", "clip:rect(0,0,0,0)", "left:-9999px",
     "visibility:initial", "visibility:unset", "color:revert", "font-size:calc(16px + 1px)",
     "font-size:var(--x, 0px)", "font-size:unset", "font-size:1px invalid", "font-size:0 !imp",
-    "display:none !imp", "font:1px", "font:0/0", "font-size:clamp(0px, 2vw, 20px)",
+    "display:none !imp", "font:1px", "font:0/0", "font:bogus 1px Arial",
+    "font:1px/oops Arial", "font-size:clamp(0px, 2vw, 20px)",
     "position:relative;clip:rect(0,0,0,0)", "display:block !important;display:none",
     "mso-hide:all", "display:none;display:block", "font-size:1em", "width:100px;overflow:hidden",
 ])
@@ -252,7 +253,8 @@ def test_ordinary_styles_do_not_lose_a_deadline(style):
 
 
 @pytest.mark.parametrize("style", [
-    "font-size:0", "font:0/0 a", "font:1px 'Arial'", "font-size: 0.0px", "font-size:1px", "font-size:.5pt",
+    "font-size:0", "font:0/0 a", "font:1px 'Arial'", "font:italic 700 0/1.5 Arial, sans-serif",
+    "font-size: 0.0px", "font-size:1px", "font-size:.5pt",
     "max-height:0;overflow:hidden", "opacity:0", "visibility: hidden !important", "text-indent:-9999px",
     "display:block;display:none", "display:none/* unclosed",
     "display:none ! important;display:block", "position:absolute;clip:rect(0,0,0,0)", "position:absolute; clip: rect(1px 1px 1px 1px)",

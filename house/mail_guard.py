@@ -91,7 +91,11 @@ _ZERO = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:px|pt|em|rem|%)?")
 # All four edges the same: rect(0 0 0 0), rect(1px, 1px, 1px, 1px).
 _EMPTY_CLIP = re.compile(r"rect\( ?(\d{1,4})(?:px)?(?:[ ,]{1,3}\1(?:px)?){3} ?\)")
 _FAR_OFF = re.compile(r"-(?:999|\d{4,})")
-_SIZE = re.compile(r"(?:^| )(\d{0,6}\.?\d{1,6})(px|pt|em|rem|%)?(?![\w.])")
+_SIZE = r"(\d{0,6}\.?\d{1,6})(px|pt|em|rem|%)?"
+_FONT_SIZE = re.compile(_SIZE)
+_FONT = re.compile(                      # the short form, and nothing looser
+    r"(?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]00) ){0,4}" + _SIZE
+    + r"(?: ?/ ?(?:normal|\d{0,6}\.?\d{1,6}(?:px|pt|em|rem|%)?))? [\"']?[^\W\d][^()]*")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
 # Every other tag separates words. These may or may not ("<b>Ri</b>ley", but also
 # two spans styled as blocks), and so may a comment. See handle_data.
@@ -171,15 +175,11 @@ def _tiny_font(d: dict[str, str]) -> bool | None:
     value = d.get("font-size", d.get("font", ""))
     if not value or value in _AS_AROUND:
         return None
-    # A size stands alone, and "font" needs a family after it, or the rule is void.
-    certain = _SIZE.fullmatch(value) if "font-size" in d else re.search(r" [\"']?[^\W\d]\S*$", value)
-    if "(" in value or not certain:
+    m = _FONT_SIZE.fullmatch(value) if "font-size" in d else _FONT.fullmatch(value)
+    if not m:                            # calc(), "1px oops": not certain
         return False
-    for m in _SIZE.finditer(value.replace("/", " / ")):
-        size, unit = float(m[1]), m[2]
-        if unit or not size:             # skips the weight in "font: 700 16px"
-            return not size or unit in ("px", "pt") and size <= 1
-    return False
+    size, unit = float(m[1]), m[2]
+    return not size or unit in ("px", "pt") and size <= 1
 
 
 def _inherited(d: dict[str, str], unseen: frozenset[str]) -> frozenset[str]:
