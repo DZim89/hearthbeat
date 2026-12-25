@@ -91,9 +91,8 @@ _ZERO = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:px|pt|em|rem|%)?")
 _FAR_OFF = re.compile(r"-(?:999|\d{4,})")
 _SIZE = re.compile(r"(?:^| )(\d{0,6}\.?\d{1,6})(px|pt|em|rem|%)?(?![\w.])")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
-# Every other tag separates words. An inline tag may or may not ("<b>Ri</b>ley",
-# but also two spans styled as blocks), so it leaves a GAP, and _outgoing looks
-# for family names both ways. Glued to its neighbour, a name escapes the scrub.
+# Every other tag separates words. These may or may not ("<b>Ri</b>ley", but also
+# two spans styled as blocks), and so may a comment. See handle_data.
 _INLINE = {
     "a", "abbr", "b", "big", "code", "del", "em", "font", "i", "ins", "label",
     "mark", "s", "small", "span", "strike", "strong", "sub", "sup", "u", "wbr",
@@ -126,17 +125,15 @@ def _declared(css: str) -> dict[str, str]:
 
 
 def _hides(d: dict[str, str]) -> bool:
-    """Hides the element and everything in it. Only what is certain counts:
-    text wrongly called hidden is lost, text wrongly called visible is still
-    screened by the rules and the model."""
+    """Hides the element and everything in it, whatever is set further inside.
+    Only what is certain counts: text wrongly called hidden is lost, text wrongly
+    called visible is still screened by the rules and the model."""
     def zero(name: str) -> bool:
         return bool(_ZERO.fullmatch(d.get(name, "")))
 
     clipped = "hidden" in (d.get("overflow", "") + d.get("overflow-x", "") + d.get("overflow-y", ""))
     return (
         d.get("display") == "none"
-        or d.get("visibility") in ("hidden", "collapse")
-        or d.get("color") == "transparent"
         or zero("opacity")
         or clipped and any(map(zero, ("height", "width", "max-height", "max-width")))
         or any(_FAR_OFF.match(d.get(x, "")) for x in ("left", "top", "right", "text-indent", "margin-left"))
@@ -150,8 +147,6 @@ def _shows(d: dict[str, str]) -> bool:
 
 
 def _tiny_font(d: dict[str, str]) -> bool | None:
-    """Whether this style makes text too small to see; None if it says nothing.
-    Newsletters set font-size:0 on a wrapper and a real size inside it."""
     if "font-size" not in d and "font" not in d:
         return None
     for m in _SIZE.finditer(d.get("font-size", d.get("font", "")).replace("/", " / ")):
@@ -161,42 +156,45 @@ def _tiny_font(d: dict[str, str]) -> bool | None:
     return None if d.get("font-size") == "inherit" else False
 
 
-def _top_level_rules(css: str) -> list[tuple[str, str]]:
-    """(selectors, body) of each rule outside @media and the like: those apply
-    on some screens only, so what they hide counts as visible."""
-    rules, depth, selectors, body, nested = [], 0, "", "", False
-    for piece in re.split(r"([{}])", css):
-        if piece == "{":
-            depth += 1
-            nested = nested or depth > 1
-        elif piece == "}":
-            if depth == 1 and not nested:
-                rules.append((selectors.rsplit(";", 1)[-1], body))
-            depth = max(0, depth - 1)
-            if not depth:
-                nested = False
-        elif depth == 0:
-            selectors = piece
-        elif depth == 1:
-            body = piece
-    return rules
+def _inherited(d: dict[str, str], unseen: frozenset[str]) -> frozenset[str]:
+    """Ways text is unseen that an element inside can undo. Newsletters set
+    font-size:0 on a wrapper and a real size on the text."""
+    found = {
+        "font": _tiny_font(d),
+        "visibility": d["visibility"] != "visible" if "visibility" in d else None,
+        "color": d["color"] == "transparent" if "color" in d else None,
+    }
+    for name, hides in found.items():
+        if hides is not None and d.get(name) != "inherit":
+            unseen = unseen | {name} if hides else unseen - {name}
+    return unseen
 
 
-def _hidden_selectors(html: str) -> set[str]:
-    """'.x', '#y' and 'p.x' selectors whose own style rule hides them. A later
-    rule for the same selector that shows it again wins."""
-    names: set[str] = set()
+def _hidden_selectors(html: str) -> tuple[set[str], set[str]]:
+    """('.x', '#y' and 'p.x' selectors whose own style rule hides them, the names
+    in any rule that shows something). An element with a name in the second set
+    counts as visible: working out which rule wins is a browser's job. A hiding
+    rule inside @media holds on some screens only, so it does not count."""
+    hidden: set[str] = set()
+    shown: set[str] = set()
     for block in re.findall(r"<style[^>]{0,200}>([^<]{0,50000})", html, re.IGNORECASE):
-        for selectors, body in _top_level_rules(_no_comments(block)):
-            hides = _hides(_declared(body))
-            if not hides and not _shows(_declared(body)):
+        pieces, depth = re.split(r"([{}])", _no_comments(block)), 0
+        for i in range(1, len(pieces), 2):
+            if pieces[i] == "}":
+                depth = max(0, depth - 1)
                 continue
-            for x in selectors.split(","):
-                m = re.fullmatch(r"\s*([a-zA-Z][a-zA-Z0-9]{0,10})?([.#][\w-]+)\s*", x)
-                if m:
-                    name = (m[1] or "").lower() + m[2]
-                    (names.add if hides else names.discard)(name)
-    return names
+            depth += 1
+            if pieces[i + 2:i + 3] != ["}"]:
+                continue                                 # not the innermost brace
+            selectors, body = pieces[i - 1].rsplit(";", 1)[-1], _declared(pieces[i + 1])
+            if _shows(body):
+                shown.update(re.findall(r"[.#][\w-]+", selectors))
+            elif depth == 1 and _hides(body):
+                for x in selectors.split(","):
+                    m = re.fullmatch(r"\s*([a-zA-Z][a-zA-Z0-9]{0,10})?([.#][\w-]+)\s*", x)
+                    if m:
+                        hidden.add((m[1] or "").lower() + m[2])
+    return hidden, shown
 
 
 class _HtmlText(HTMLParser):
@@ -204,21 +202,21 @@ class _HtmlText(HTMLParser):
     tricks hide. Text hidden some other way counts as visible, so it meets the
     rules AND the model."""
 
-    def __init__(self, hidden_names: set[str]) -> None:
+    def __init__(self, hidden_names: set[str], shown_names: set[str]) -> None:
         super().__init__(convert_charrefs=True)
         self.visible: list[str] = []
         self.hidden: list[str] = []
         self.too_deep = False
-        self._names = hidden_names
-        # tag, hides, is a block, whether the text around it was too small to see
-        self._stack: list[tuple[str, bool, bool, bool]] = []
+        self._hidden_names, self._shown_names = hidden_names, shown_names
+        # tag, hides, is a block, what made the text around it unseen
+        self._stack: list[tuple[str, bool, bool, frozenset[str]]] = []
         self._hiding = 0
-        self._tiny = False
+        self._unseen: frozenset[str] = frozenset()
         self._code = 0            # inside script/style: markup, not text
 
     def _close(self, start: int) -> None:
         if self._stack[start:]:
-            self._tiny = self._stack[start][3]
+            self._unseen = self._stack[start][3]
         for tag, hides, *_ in self._stack[start:]:
             self._hiding -= hides
             self._code -= tag in ("script", "style")
@@ -242,10 +240,12 @@ class _HtmlText(HTMLParser):
                 self._close(i)
                 break
 
+    def _write(self, text: str) -> None:
+        (self.hidden if self._hiding or self._unseen else self.visible).append(text)
+
     def _separate(self, tag: str, block: bool = False) -> None:
-        if not self._hiding:
-            inline = untrusted.GAP if tag in _INLINE and not block else "\n"
-            self.visible.append(" " if tag in _CELL else inline)
+        if tag not in _INLINE or block:
+            self._write(" " if tag in _CELL else "\n")
 
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
@@ -254,23 +254,22 @@ class _HtmlText(HTMLParser):
         block = style.get("display", "").startswith(_BLOCKS)
         self._separate(tag, block)
         if a.get("alt"):
-            self.hidden.append(a["alt"] + "\n")
+            self.hidden.append("\n" + a["alt"] + "\n")
         if tag in _VOID:
             return
         if len(self._stack) >= MAX_DEPTH:
             self.too_deep = True
             return
         names = {f".{c}" for c in a.get("class", "").split()} | {f"#{a.get('id', '')}"}
-        names |= {tag + n for n in names}
+        shown = bool(names & self._shown_names) or _shows(style)
         hides = (
             tag in ("script", "style", "head", "template", "noscript", "title")
             or "hidden" in a
-            or bool(names & self._names and not _shows(style))
+            or not shown and bool((names | {tag + n for n in names}) & self._hidden_names)
             or _hides(style)
         )
-        self._stack.append((tag, hides, block, self._tiny))
-        tiny = _tiny_font(style)
-        self._tiny = self._tiny if tiny is None else tiny
+        self._stack.append((tag, hides, block, self._unseen))
+        self._unseen = _inherited(style, self._unseen)
         self._hiding += hides
         self._code += tag in ("script", "style")
 
@@ -289,23 +288,30 @@ class _HtmlText(HTMLParser):
         self._separate(tag, block)
 
     def handle_data(self, data):
+        # Each piece of text follows some markup: a tag, a comment, even "</>".
+        # The GAP marks that place, and _outgoing looks for family names both
+        # ways. Glued to its neighbour, a name escapes the scrub.
         if not self._code:
-            (self.hidden if self._hiding or self._tiny else self.visible).append(data)
+            self._write(untrusted.GAP + data)
 
     def handle_comment(self, data):
-        self.hidden.append(data + "\n")
+        self.hidden.append("\n" + data + "\n")
+
+
+def _tidy(pieces: list[str]) -> str:
+    # A GAP matters only between two letters; elsewhere it is just an edge.
+    text = re.sub(f"{untrusted.GAP}+", untrusted.GAP, "".join(pieces))
+    text = re.sub(rf"(?<![^\W_]){untrusted.GAP}|{untrusted.GAP}(?![^\W_])", "", text)
+    text = re.sub(r"[^\S\n]+", " ", text)
+    return re.sub(r" ?\n[ \n]*", "\n", text).strip()
 
 
 def html_to_text(html: str) -> tuple[str, str, bool]:
     """(visible, hidden, too_deep)."""
-    p = _HtmlText(_hidden_selectors(html))
+    p = _HtmlText(*_hidden_selectors(html))
     p.feed(html)
     p.close()
-    # A marker matters only between two letters; elsewhere it is just an edge.
-    visible = re.sub(f"{untrusted.GAP}+", untrusted.GAP, "".join(p.visible))
-    visible = re.sub(rf"(?<![^\W_]){untrusted.GAP}|{untrusted.GAP}(?![^\W_])", "", visible)
-    visible = re.sub(r"[^\S\n]+", " ", visible)
-    return re.sub(r" ?\n[ \n]*", "\n", visible).strip(), "".join(p.hidden), p.too_deep
+    return _tidy(p.visible), _tidy(p.hidden), p.too_deep
 
 
 def _part(msg, kind: str) -> str:
@@ -467,6 +473,7 @@ def shelve(path: Path, folder: str) -> Path:
     content hash so two files called message.eml never replace each other."""
     digest = hashlib.sha256(path.read_bytes()).hexdigest()[:8]
     stem = path.stem.removesuffix(f"-{digest}")
+    stem = stem.encode()[:200].decode(errors="ignore")      # most disks allow 255 bytes
     dest = path.parent / folder
     dest.mkdir(exist_ok=True)
     dst = dest / f"{stem}-{digest}{path.suffix}"
