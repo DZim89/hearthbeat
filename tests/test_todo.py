@@ -113,6 +113,8 @@ def test_buttons_are_for_what_is_due_soonest_and_fit(home):
     todo.add_new(items, TMAP, TODAY)
     buttons = todo.buttons(TMAP, TODAY)
     assert len(buttons) == 3 and "Camp" in buttons[0]["title"]
+    late = [b["title"] for b in todo.buttons(TMAP, TODAY + timedelta(days=1))]
+    assert late and not any("Camp" in t for t in late)                  # its day has passed
     assert all(len(b["action"]) <= 100 and b["action"].startswith("HEARTH_") for b in buttons)
 
 
@@ -121,6 +123,11 @@ def test_buttons_are_for_what_is_due_soonest_and_fit(home):
 def test_the_same_thing_in_other_words(home, again):
     todo.add_new([_item("Your library book is due.")], TMAP, TODAY)
     assert todo.add_new([_item(again)], TMAP, TODAY) == 0
+
+
+def test_one_new_word_among_many_is_still_the_same_thing(home):
+    todo.add_new([_item("Your field trip slip is due.")], TMAP, TODAY)
+    assert todo.add_new([_item("Your museum field trip slip is due.")], TMAP, TODAY) == 0
 
 
 def test_a_similar_undone_thing_still_reaches_the_child(home):
