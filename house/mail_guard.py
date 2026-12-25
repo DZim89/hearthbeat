@@ -126,7 +126,7 @@ def _declared(css: str) -> dict[str, str]:
         name, (value, *mark) = name.strip(), value.split("!", 1)
         if mark and mark[0].strip() == "important":
             important.add(name)
-        elif name in important:
+        elif mark or name in important:      # "0 !imp" is ignored by a browser too
             continue
         out[name] = " ".join(value.split())
     return out
@@ -171,8 +171,8 @@ def _tiny_font(d: dict[str, str]) -> bool | None:
     value = d.get("font-size", d.get("font", ""))
     if not value or value in _AS_AROUND:
         return None
-    if "(" in value:                     # calc() and the like: not certain
-        return False
+    if "(" in value or "font-size" in d and not _SIZE.fullmatch(value):
+        return False                     # calc(), "1px oops": not certain
     for m in _SIZE.finditer(value.replace("/", " / ")):
         size, unit = float(m[1]), m[2]
         if unit or not size:             # skips the weight in "font: 700 16px"

@@ -241,7 +241,8 @@ def test_text_a_reader_can_see_is_not_dropped(css, element):
     "opacity:0.9", "height:0.5em;overflow:hidden", "font:700 16px/1 Arial", "margin-left:-20px",
     "position:absolute;clip:rect(0px,500px,500px,0px)", "clip:rect(0,0,0,0)", "left:-9999px",
     "visibility:initial", "visibility:unset", "color:revert", "font-size:calc(16px + 1px)",
-    "font-size:var(--x, 0px)", "font-size:unset", "font-size:clamp(0px, 2vw, 20px)",
+    "font-size:var(--x, 0px)", "font-size:unset", "font-size:1px invalid", "font-size:0 !imp",
+    "display:none !imp", "font-size:clamp(0px, 2vw, 20px)",
     "position:relative;clip:rect(0,0,0,0)", "display:block !important;display:none",
     "mso-hide:all", "display:none;display:block", "font-size:1em", "width:100px;overflow:hidden",
 ])
