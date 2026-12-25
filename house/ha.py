@@ -19,7 +19,7 @@ from house import config
 
 # Home Assistant answers these two only to a POST, but they change nothing.
 _READS_BY_POST = {"services/todo/get_items", "services/weather/get_forecasts"}
-requests_made: deque[str] = deque(maxlen=500)       # for house/look.py to show
+requests_made: deque[str] = deque(maxlen=10_000)    # for house/look.py to show
 
 
 class SaveOnlyError(RuntimeError):
@@ -29,9 +29,9 @@ class SaveOnlyError(RuntimeError):
 def _request(method: str, path: str, timeout: int, **kwargs: Any) -> httpx.Response:
     if config.SAVE_ONLY and method != "GET" and not (method == "POST" and path in _READS_BY_POST):
         raise SaveOnlyError(f"{method} {path} was not sent: SAVE_ONLY is on")
+    send = {"GET": httpx.get, "POST": httpx.post}[method]           # nothing here uses another one
     requests_made.append(f"{method} /api/{path}")
     headers = {"Authorization": f"Bearer {config.HA_TOKEN}", "Content-Type": "application/json"}
-    send = httpx.get if method == "GET" else httpx.post
     return send(f"{config.HA_URL}/api/{path}", headers=headers, timeout=timeout, **kwargs)
 
 

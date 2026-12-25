@@ -44,7 +44,7 @@ class Wire:
     """Everything that really goes out to Home Assistant."""
 
     def __init__(self, monkeypatch):
-        client, self.sent, self.answer = TestClient(ha_sim.app), [], None
+        client, self.sent, self.answer, self.broken = TestClient(ha_sim.app), [], None, ""
 
         def through(method):
             def call(url, **kw):
@@ -52,7 +52,7 @@ class Wire:
                 path = url.removeprefix(config.HA_URL + "/api/")
                 self.sent.append((method, path))
                 assert kw.pop("headers")["Authorization"] == f"Bearer {config.HA_TOKEN}" and kw.pop("timeout")
-                if self.answer:
+                if self.answer and path.startswith(self.broken):
                     return httpx.Response(self.answer, request=httpx.Request(method, url))
                 if path.startswith("calendars/") and path.partition("/")[2] not in ha_sim.STATES:
                     return httpx.Response(400, request=httpx.Request(method, url))      # as the real one
@@ -191,12 +191,26 @@ def test_a_full_disk_sends_nothing_either(wire, monkeypatch):
 @pytest.mark.parametrize("method, path", [
     ("POST", "services/notify/mobile_app_test"), ("POST", "services/todo/add_item"), ("POST", "states/light.den"),
     ("POST", "services/todo/get_items/../../lock/unlock"), ("POST", "events/anything"),
-    ("PUT", "services/todo/get_items"), ("DELETE", "states/light.den"),
+    ("PUT", "services/todo/get_items"), ("DELETE", "states/light.den"), ("POST", "config/automation/config/x"),
 ])
 def test_the_way_out_is_closed_to_everything_but_reads(wire, method, path):
     with pytest.raises(ha.SaveOnlyError):
         ha._request(method, path, 5)
     assert wire.sent == []
+
+
+def test_an_automation_is_installed_only_when_it_is_off(wire, monkeypatch):
+    with pytest.raises(ha.SaveOnlyError):
+        setup_ha.install_bridge()
+    assert wire.sent == []
+    monkeypatch.setattr(config, "SAVE_ONLY", False)
+    monkeypatch.setattr(ha.httpx, "post", post := MagicMock())
+    setup_ha.install_bridge()
+    assert post.call_args.args[0].endswith(f"/api/config/automation/config/{setup_ha.AUTOMATION_ID}")
+    assert post.call_args.kwargs["json"] == setup_ha.AUTOMATION
+    with pytest.raises(KeyError):               # and not sent as a POST
+        ha._request("DELETE", "states/light.den", 5)
+    assert post.call_count == 1
 
 
 def test_reads_still_work(wire):
@@ -210,7 +224,7 @@ def test_only_these_files_can_open_a_connection():
     risky = {"httpx", "socket", "smtplib", "ssl", "asyncio", "subprocess", "http", "urllib", "requests", "aiohttp",
              "websockets", "google", "importlib", "ctypes"}
     imports, httpx_calls = set(), set()
-    for path in (ROOT / "house").glob("*.py"):
+    for path in (ROOT / "house").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 imports |= {(path.name, a.name + (f" as {a.asname}" if a.asname else "")) for a in node.names
@@ -251,7 +265,7 @@ def test_the_setting_reaches_the_switch(setting, on):
 def test_the_real_house_does_not_run_on_it(wire, monkeypatch):
     """The poller would tell the cloud that a message is done."""
     monkeypatch.setattr(config, "SIMULATED", False)
-    for start in (run_all.main, poller.cycle, setup_ha.main):
+    for start in (run_all.main, poller.main, poller.cycle, setup_ha.main):
         monkeypatch.setattr("sys.argv", ["x"])
         with pytest.raises(SystemExit, match="SAVE_ONLY is on"):
             start()
@@ -331,6 +345,23 @@ def test_one_look_goes_on_when_the_local_model_is_down(wire, no_cloud, monkeypat
     outcome = look.main()
     assert outcome[SNAP] == "failed: ConnectError from the local model"
     assert outcome[TOMORROW] == "3 lines saved" and not list((tmp_path / "saved").glob("snapshot-*"))
+
+
+@pytest.mark.parametrize("broken, snapshot", [
+    ("calendars/calendar.hearthbeat_family", "failed: HTTPStatusError 500 from Home Assistant"),
+    ("services/weather/", "3 entities, "),              # the weather is left out, as on any evening
+])
+def test_one_look_goes_on_when_home_assistant_fails_halfway(wire, no_cloud, tmp_path, broken, snapshot):
+    wire.answer, wire.broken = 500, broken
+    outcome = look.main()
+    assert outcome[SNAP].startswith(snapshot) and outcome[TOMORROW] == "3 lines saved"
+    assert broken in _only(tmp_path, "requests")
+
+
+def test_two_looks_in_a_row_do_not_share_a_file(wire, no_cloud, tmp_path):
+    look.main(), look.main()
+    snapshots = list((tmp_path / "saved").glob("snapshot-*"))
+    assert len(snapshots) == 2 and all(json.loads(p.read_text(encoding="utf-8")) for p in snapshots)
 
 
 def test_one_look_tries_a_wrong_token_once(wire, no_cloud, tmp_path):

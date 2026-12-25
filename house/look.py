@@ -26,8 +26,8 @@ def _why(e: Exception) -> str:
         return type(e).__name__
     try:
         who = "Home Assistant" if str(e.request.url).startswith(config.HA_URL) else "the local model"
-    except RuntimeError:                # no request was made
-        who = "Home Assistant"
+    except RuntimeError:                # it does not say where it was going
+        return type(e).__name__
     code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""
     return f"{type(e).__name__}{code} from {who}"
 
@@ -47,7 +47,7 @@ def main() -> dict[str, str]:
     except Exception as e:  # noqa: BLE001
         sys.exit(f"[look] stopped: no answer that can be used ({_why(e)})")
     policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
-    stamp, outcome = f"{datetime.now():%Y-%m-%d-%H%M%S}", {}
+    stamp, outcome = f"{datetime.now():%Y-%m-%d-%H%M%S-%f}", {}
 
     def part(name: str, do) -> None:
         try:
