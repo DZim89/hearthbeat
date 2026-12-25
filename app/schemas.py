@@ -28,10 +28,24 @@ class PlannedAction(BaseModel):
     message: str = Field(default="", description="notify/briefing: the message text (token space)")
 
 
+Topic = Literal[
+    "school", "activity", "appointment", "chore", "family_event",      # may reach a child
+    "health", "money", "household", "adult",                          # adults only
+]
+
+
+class BriefItem(BaseModel):
+    about: list[str] = Field(description="Token of EVERY person this fact concerns, or [[FAMILY]] for all")
+    topic: Topic = Field(description="Use money, health, household or adult whenever one of them fits")
+    text: str = Field(description="One fact in one short sentence, spoken to that person, naming nobody else")
+
+
 class DayPlan(BaseModel):
     summary: str = Field(description="Two sentences: the household's day at a glance")
     briefing_md: str = Field(description="Markdown morning briefing for the household lead")
     actions: list[PlannedAction] = Field(default_factory=list)
+    items: list[BriefItem] = Field(
+        default_factory=list, description="Today's facts one at a time, for each member's own briefing")
 
 
 class Critique(BaseModel):

@@ -49,3 +49,18 @@ actions:
     allowed_entities: ["[[P_DAD]]"]
     quiet_ok: true            # lands silently on the lead's phone
     required_args: [message]
+
+# Who may see what in their own briefing (docs/BRIEFINGS.md). Enforced only inside
+# the house, by house/briefings.py. A topic not listed for a role is never shown.
+member_briefings:
+  roles:
+    adult:
+      sees: everything
+    teen:
+      topics: [school, activity, appointment, chore, family_event]
+      may_mention: ["[[S_SCHOOL]]", "[[P_GRANDMA]]"]
+      max_items: 8
+    child:
+      topics: [school, activity, appointment, chore, family_event]
+      may_mention: ["[[S_SCHOOL]]", "[[P_GRANDMA]]"]
+      max_items: 5

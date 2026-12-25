@@ -49,6 +49,17 @@ TOKEN_MAP_PATH = Path(
     )
 )
 
+# Who is in the family and what role each has. Local only, like the token map.
+MEMBERS_PATH = Path(
+    os.environ.get("MEMBERS_PATH")
+    or (
+        REPO_ROOT / "fixtures" / "members.fixture.yaml"
+        if SIMULATED
+        else REPO_ROOT / "config" / "members.local.yaml"
+    )
+)
+PREVIEW_DIR = Path(os.environ.get("PREVIEW_DIR", REPO_ROOT / "data" / "briefing_previews"))
+
 # HA notify service that reaches the household lead's phone (companion app),
 # e.g. "mobile_app_<device>". Set in house/.env on the real house.
 NOTIFY_SERVICE = os.environ.get("NOTIFY_SERVICE", "hearth_test")

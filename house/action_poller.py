@@ -22,7 +22,7 @@ from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import ACTIONS, SLIPS, db
-from house import config, events, ha, mail_guard, scrub
+from house import briefings, config, events, ha, mail_guard, scrub
 
 APPROVE_PREFIX = "HEARTH_APPROVE_"
 DENY_PREFIX = "HEARTH_DENY_"
@@ -141,6 +141,8 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap) -> None:
     )
     events.emit("action_executed", action_id=doc_id, action_type=str(atype))
     print(f"[poller] executed {doc_id} ({atype})")
+    if atype == "send_briefing":        # last, so a retry never repeats the family's
+        briefings.deliver(action_tok, doc.get("items"), policy, tmap)
 
 
 def _notify_slips(tmap: scrub.TokenMap) -> None:

@@ -109,6 +109,8 @@ class Dispatcher(BaseAgent):
                 "created_at": firestore.SERVER_TIMESTAMP,
                 "attempts": 0,
             }
+            if action["action_type"] == "send_briefing" and isinstance(plan.get("items"), list):
+                doc["items"] = plan["items"][:30]     # house/briefings.py picks who sees which
             created_action = False
             try:
                 db().collection(ACTIONS).document(aid).create(doc)
