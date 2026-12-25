@@ -78,6 +78,10 @@ protected-alias hash set** — a match blocks the call. BigQuery view
 (its only historical rows are the guard blocking our own build mistakes —
 kept separately).
 
+School email is also screened for prompt injection inside the house before the
+scrub runs, and held there if anything looks wrong. See
+[MAIL_BOUNDARY.md](MAIL_BOUNDARY.md).
+
 **4. Pull, never push.** The house exposes no webhook, no tunnel, no inbound
 socket. Actions flow: Dispatcher → Firestore `pending_actions` → poller claims
 by transaction → rehydrates tokens locally → executes in HA. Sensitive actions

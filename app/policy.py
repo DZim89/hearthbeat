@@ -22,6 +22,11 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from app.untrusted import has_link
+
+# Every free-text field an action can carry to a person or the calendar.
+_TEXT_FIELDS = ("title", "message", "why")
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -83,6 +88,13 @@ class Policy:
         for arg in spec.get("required_args", []):
             if not str(action.get(arg, "")).strip():
                 violations.append(f"missing_required_arg:{arg}")
+
+        # Links are removed from school mail before it leaves the house, so one
+        # here was invented or smuggled. Either way nobody should be sent it.
+        if self.raw.get("forbid_links", True):
+            violations.extend(
+                f"link_in_text:{f}" for f in _TEXT_FIELDS if has_link(str(action.get(f, "")))
+            )
 
         sensitive_targets = spec.get("sensitive_targets", [])
         if entity in sensitive_targets and not bool(action.get("sensitive")):

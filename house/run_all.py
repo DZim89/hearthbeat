@@ -3,8 +3,9 @@
     python -m house.run_all
 
 Threads: snapshot mirror (15 min) · school-email ingest (watched folder) ·
-action poller (20 s). Judge mode seeds the watched folder with the fixture
-school email first so the whole story plays out unattended."""
+action poller (20 s). Judge mode seeds the watched folder with two fixture
+emails first, one real and one carrying a prompt injection that the mail guard
+must hold, so the whole story plays out unattended."""
 
 from __future__ import annotations
 
@@ -18,11 +19,13 @@ from house import config
 def main() -> None:
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     if config.SIMULATED:
-        src = config.REPO_ROOT / "fixtures" / "school_email.eml"
-        dst = config.WATCH_DIR / "school_email.eml"
-        if src.exists() and not dst.exists():
-            shutil.copy(src, dst)
-            print("[run_all] judge mode: seeded fixture school email")
+        # On every start, even if handled before: the emulator's database starts
+        # empty each time while this folder's volume stays.
+        for name in ("school_email.eml", "school_email_injected.eml"):
+            src, dst = config.REPO_ROOT / "fixtures" / name, config.WATCH_DIR / name
+            if src.exists() and not dst.exists():
+                shutil.copy(src, dst)
+                print(f"[run_all] judge mode: seeded fixture {name}")
 
     from house import action_poller, email_ingest, snapshot_mirror
 

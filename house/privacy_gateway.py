@@ -98,41 +98,61 @@ def _parse_spans(raw: str) -> list[str]:
     return out
 
 
-def _detect_via_ollama(text: str) -> list[str]:
+def ollama_generate(prompt: str, max_tokens: int = 512) -> str:
     import httpx
 
     r = httpx.post(
         f"{config.OLLAMA_BASE}/api/generate",
         json={
             "model": config.GEMMA_MODEL,
-            "prompt": DETECT_PROMPT + text,
+            "prompt": prompt,
             "stream": False,
             # Stay resident between the 15-min mirror cycles — a cold reload
             # under GPU contention can blow the timeout (observed live).
             "keep_alive": "2h",
-            "options": {"num_predict": 512, "temperature": 0},
+            "options": {
+                "num_predict": max_tokens, "temperature": 0, "num_ctx": config.GEMMA_NUM_CTX,
+            },
         },
         timeout=config.GATEWAY_TIMEOUT_S,
     )
     r.raise_for_status()
-    return _parse_spans(r.json().get("response", ""))
+    data = r.json()
+    # Ollama drops the START of a prompt that does not fit, which is where our
+    # instructions are. An answer to half a question is no answer.
+    if int(data.get("prompt_eval_count") or 0) >= config.GEMMA_NUM_CTX - max_tokens:
+        raise RuntimeError("prompt did not fit the local model's context window")
+    if data.get("done_reason") == "length":
+        raise RuntimeError("the local model's answer was cut off")
+    return data.get("response", "")
 
 
-def _detect_via_qwen(text: str) -> list[str]:
+def qwen_chat(prompt: str, max_tokens: int = 512) -> str:
     import httpx
 
     r = httpx.post(
         f"{config.QWEN_BASE}/chat/completions",
         json={
             "model": config.QWEN_MODEL,
-            "messages": [{"role": "user", "content": DETECT_PROMPT + text}],
-            "max_tokens": 512,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
             "temperature": 0,
         },
         timeout=config.GATEWAY_TIMEOUT_S,
     )
     r.raise_for_status()
-    return _parse_spans(r.json()["choices"][0]["message"]["content"])
+    choice = r.json()["choices"][0]
+    if choice.get("finish_reason") == "length":
+        raise RuntimeError("the local model's answer was cut off")
+    return choice["message"]["content"]
+
+
+def _detect_via_ollama(text: str) -> list[str]:
+    return _parse_spans(ollama_generate(DETECT_PROMPT + text))
+
+
+def _detect_via_qwen(text: str) -> list[str]:
+    return _parse_spans(qwen_chat(DETECT_PROMPT + text))
 
 
 def _detect_fixture(_text: str) -> list[str]:

@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -62,19 +63,34 @@ class TokenMap:
         return sorted(pairs, key=lambda p: len(p[0]), reverse=True)
 
     def substring_aliases(self) -> list[tuple[str, str]]:
-        """(alias, token) pairs scrubbed WITHOUT word boundaries — single-word
-        person names long enough to be identifying inside identifiers."""
+        """(alias, token) pairs scrubbed WITHOUT word boundaries: person names
+        long enough to be identifying inside identifiers, and names of several
+        words, which a missing space can glue to the next one."""
         pairs = [
             (a, e.token)
             for e in self.entries
-            if e.kind == "person"
+            if e.kind in ("person", "place")
             for a in e.aliases
-            if len(a) >= SUBSTRING_MIN_LEN and " " not in a
+            if len(a) >= SUBSTRING_MIN_LEN and (e.kind == "person" or " " in a)
         ]
         return sorted(pairs, key=lambda p: len(p[0]), reverse=True)
 
     def tokens(self) -> frozenset[str]:
         return frozenset(e.token for e in self.entries)
+
+
+_APOSTROPHES = ("'", "\u2019", "\u2018", "\u02bc", "\u00b4", "`", " \u0301")   # the last: NFKC of \u00b4
+
+
+def _spellings(alias: str) -> list[str]:
+    """The alias as written, then the other ways the same name can be encoded:
+    composed or decomposed accents, and any kind of apostrophe."""
+    marks = "|".join(map(re.escape, _APOSTROPHES))
+    out = [alias]
+    for form in ("NFC", "NFD", "NFKC"):
+        for mark in _APOSTROPHES:
+            out.append(re.sub(marks, mark, unicodedata.normalize(form, alias)))
+    return list(dict.fromkeys(out))
 
 
 def load_map(path: str | Path) -> TokenMap:
@@ -83,7 +99,7 @@ def load_map(path: str | Path) -> TokenMap:
         MapEntry(
             token=e["token"],
             kind=e.get("kind", "other"),
-            aliases=list(e.get("aliases", [])),
+            aliases=[s for a in e.get("aliases", []) for s in _spellings(a)],
             entity_ids=dict(e.get("entity_ids", {})),
         )
         for e in data["entries"]
@@ -98,10 +114,21 @@ def load_map(path: str | Path) -> TokenMap:
     return tmap
 
 
-def _alias_regex(alias: str) -> re.Pattern:
+def _spelled(alias: str, gap: str) -> str:
+    """Pattern for an alias. With a gap marker, the marker may sit between any
+    two letters, and whitespace or markers may stand for a space."""
+    if not gap:
+        return re.escape(alias)
+    g = re.escape(gap)
+    return rf"[\s{g}]+".join(f"{g}*".join(map(re.escape, word)) for word in alias.split())
+
+
+def _alias_regex(alias: str, gap: str = "") -> re.Pattern:
     # Word-boundary, case-insensitive. Handles multi-word aliases and possessives
     # ("Donny's" still matches the alias "Donny").
-    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])", re.IGNORECASE)
+    return re.compile(
+        rf"(?<![A-Za-z0-9]){_spelled(alias, gap)}(?![A-Za-z0-9])", re.IGNORECASE
+    )
 
 
 def _outside_tokens(text: str, transform) -> str:
@@ -117,15 +144,18 @@ def _outside_tokens(text: str, transform) -> str:
     return "".join(parts)
 
 
-def apply_map(text: str, tmap: TokenMap) -> tuple[str, int]:
-    """Replace every alias/entity-id with its token. Idempotent. Returns (text, hits)."""
+def apply_map(text: str, tmap: TokenMap, gap: str = "") -> tuple[str, int]:
+    """Replace every alias/entity-id with its token. Idempotent. Returns (text, hits).
+
+    `gap` is a marker the caller left where words may or may not be separate
+    (see house/mail_guard.py); a name is found on either reading."""
     hits = 0
     for real, pseudo in tmap.entity_pairs():
         if real in text:
             hits += text.count(real)
             text = text.replace(real, pseudo)
     for alias, token in tmap.aliases():
-        rx = _alias_regex(alias)
+        rx = _alias_regex(alias, gap)
 
         def _sub(segment: str) -> str:
             nonlocal hits
@@ -137,7 +167,7 @@ def apply_map(text: str, tmap: TokenMap) -> tuple[str, int]:
     # Second pass: bare-substring scrub for identifying person names, so
     # 'donnys_pixel' / 'person.donnyz' style concatenations cannot slip through.
     for alias, token in tmap.substring_aliases():
-        rx = re.compile(re.escape(alias), re.IGNORECASE)
+        rx = re.compile(_spelled(alias, gap), re.IGNORECASE)
 
         def _sub2(segment: str) -> str:
             nonlocal hits
