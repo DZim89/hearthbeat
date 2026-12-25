@@ -37,5 +37,25 @@
     "entity_id": "calendar.hearthbeat_family",
     "state": "on",
     "attributes": { "friendly_name": "Family Calendar" }
+  },
+  {
+    "entity_id": "calendar.school_district",
+    "state": "off",
+    "attributes": { "friendly_name": "School District" }
+  },
+  {
+    "entity_id": "weather.home",
+    "state": "cloudy",
+    "attributes": { "friendly_name": "Home", "temperature_unit": "°F" }
+  },
+  {
+    "entity_id": "counter.pantry_milk",
+    "state": "0",
+    "attributes": { "friendly_name": "Milk" }
+  },
+  {
+    "entity_id": "input_select.pantry_lunch_bread",
+    "state": "plenty",
+    "attributes": { "friendly_name": "Lunch bread" }
   }
 ]

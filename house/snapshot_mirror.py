@@ -11,8 +11,9 @@ from typing import Any
 
 from google.cloud import firestore
 
+from app.policy import load_policy
 from app.stores import HOME_DOC, db
-from house import config, events, ha, scrub, todo
+from house import ahead, config, events, ha, scrub, todo
 
 
 def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
@@ -26,13 +27,14 @@ def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
 def build_snapshot() -> dict[str, Any]:
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     states = ha.get_states()
+    private = ahead.stays_home([str(s.get("entity_id", "")) for s in states])
 
     entities: dict[str, Any] = {}
     presence: dict[str, str] = {}
     energy: dict[str, Any] = {}
     for s in states:
         eid = s.get("entity_id", "")
-        if not _interesting(eid, tmap):
+        if eid in private or not _interesting(eid, tmap):
             continue
         attrs = s.get("attributes", {}) or {}
         slim = {
@@ -70,10 +72,12 @@ def build_snapshot() -> dict[str, Any]:
             "end": str((ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date", "")),
             "description": _free_text((ev.get("description") or "")[:200]),
         }
-        for ev in ha.get_calendar_events(
+        for ev in ([] if config.CALENDAR_ENTITY in private else ha.get_calendar_events(
             config.CALENDAR_ENTITY, now.isoformat(), (now + timedelta(hours=48)).isoformat()
-        )
+        ))
     ]
+    if config.CALENDAR_ENTITY in private:
+        print("[mirror] the family calendar is also listed as a school calendar, so its events stay in the house")
 
     snapshot = {
         "entities": entities,
@@ -89,6 +93,14 @@ def build_snapshot() -> dict[str, Any]:
             snapshot["to_do"] = json.loads(to_do)
         except Exception as e:  # noqa: BLE001
             print(f"[mirror] to-do list not read: {type(e).__name__}")
+    try:
+        now_here = datetime.now(load_policy(config.REPO_ROOT / "config" / "policy.yaml").tz)
+        if (looking := ahead.for_cloud(now_here)) is not None:
+            text = scrub.apply_map(json.dumps(looking, ensure_ascii=False), tmap)[0]
+            scrub.assert_clean(text, tmap)
+            snapshot["ahead"] = json.loads(text)
+    except Exception as e:  # noqa: BLE001
+        print(f"[mirror] nothing to look ahead with: {type(e).__name__}")
     # Scrub the WHOLE serialized snapshot (names hide in friendly_names and
     # entity ids too), then hard-verify before it may leave the house.
     # ensure_ascii=False: an escaped non-ASCII name must not dodge the regexes.

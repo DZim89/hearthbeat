@@ -23,7 +23,7 @@ from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import ACTIONS, SLIPS, db
-from house import briefings, config, events, ha, mail_guard, scrub, todo, trust
+from house import ahead, briefings, config, events, ha, mail_guard, scrub, todo, trust
 from house.lock import locked
 
 APPROVE_PREFIX = "HEARTH_APPROVE_"
@@ -363,6 +363,12 @@ def _tell_about_held_mail() -> None:
         mail_guard.mark_told(files)
 
 
+def _look_ahead(tmap: scrub.TokenMap) -> None:
+    outcome = ahead.tonight(load_policy(config.REPO_ROOT / "config" / "policy.yaml"), tmap)
+    if outcome in ("sent", "nothing_to_say"):
+        print(f"[ahead] tomorrow: {outcome}")
+
+
 def cycle() -> None:
     """One round. A second poller on this machine waits its turn, so it can
     neither count a tap twice nor clear one that it has not read."""
@@ -384,6 +390,10 @@ def _cycle() -> None:
         stop_heard = _check_approval_helper()
     except Exception as e:  # noqa: BLE001
         print(f"[poller] approval helper read failed: {e}")
+    try:                                # after the taps, so that it knows what was just done
+        _look_ahead(tmap)
+    except Exception as e:  # noqa: BLE001
+        print(f"[poller] evening message failed: {type(e).__name__} {e if isinstance(e, ValueError) else ''}")
     _report_trusted(tmap)
     for snap in db().collection(ACTIONS).where("status", "==", "approved").get():
         if _claim(snap.reference):

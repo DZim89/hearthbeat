@@ -6,10 +6,13 @@ notifications print to the container log."""
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
+
+from app.policy import load_policy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -26,6 +29,26 @@ def _load() -> None:
     for s in snap:
         STATES[s["entity_id"]] = s
     CALENDAR.extend(json.loads((REPO_ROOT / "fixtures" / "calendar.json").read_text()))
+
+
+def _noon(n: int) -> datetime:
+    """Noon n days from now, on the house's clock: these two move with it."""
+    now = datetime.now(load_policy(REPO_ROOT / "config" / "policy.yaml").tz)
+    return now.replace(hour=12, minute=0, second=0, microsecond=0) + timedelta(days=n)
+
+
+def _school() -> list[dict[str, Any]]:
+    return [{"summary": "No School - Teacher Work Day",
+             "start": {"date": _noon(1).date().isoformat()}, "end": {"date": _noon(2).date().isoformat()}}]
+
+
+def _forecast() -> list[dict[str, Any]]:
+    days = [("cloudy", 41, 34, 10), ("snowy", 33, 24, 80), ("partlycloudy", 35, 22, 5), ("sunny", 38, 25, 0)]
+    return [
+        {"datetime": _noon(n).isoformat(), "condition": sky, "temperature": high, "templow": low,
+         "precipitation_probability": rain}
+        for n, (sky, high, low, rain) in enumerate(days)
+    ]
 
 
 _load()
@@ -50,7 +73,7 @@ async def state(entity_id: str) -> dict[str, Any]:
 
 @app.get("/api/calendars/{entity_id}")
 async def calendar(entity_id: str) -> list[dict[str, Any]]:
-    return CALENDAR
+    return _school() if entity_id == "calendar.school_district" else CALENDAR
 
 
 @app.post("/api/services/{domain}/{service}")
@@ -76,9 +99,11 @@ async def call_service(domain: str, service: str, request: Request) -> Any:
         print(f"[ha-sim] 📅 calendar event created: {data.get('summary')}")
     elif domain == "notify":
         print(f"[ha-sim] 📱 NOTIFICATION → {service}: {data.get('title')} | {data.get('message')}")
+    elif service in ("get_items", "get_forecasts") and "return_response" not in request.query_params:
+        raise HTTPException(400, "Service call requires responses but caller did not ask for responses")    # as the real one
+    elif domain == "weather" and service == "get_forecasts":
+        return {"changed_states": [], "service_response": {data.get("entity_id", ""): {"forecast": _forecast()}}}
     elif domain == "todo" and service == "get_items":
-        if "return_response" not in request.query_params:       # as the real one does
-            raise HTTPException(400, "Service call requires responses but caller did not ask for responses")
         items = [i for i in TODO if i["status"] in data.get("status", ["needs_action"])]
         return {"changed_states": [], "service_response": {data.get("entity_id", ""): {"items": items}}}
     elif domain == "todo" and service == "add_item":

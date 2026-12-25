@@ -27,12 +27,12 @@ from app.agent import STAGE_AGENTS, STAGE_ORDER, build_pipeline
 from app.ledger import LedgerPlugin
 from app.policy import load_policy
 from app.stores import RUNS, db
-from app.tools import earlier_to_dos
+from app.tools import earlier_to_dos, looking_ahead
 
 HEARTBEAT_STALE_SECONDS = int(os.environ.get("HEARTBEAT_STALE_SECONDS", "600"))
 
 STAGE_STATE_KEYS = {
-    "gathered": ["home_state", "calendar", "school_mail", "energy"],
+    "gathered": ["home_state", "calendar", "school_mail", "energy", "to_do", "ahead"],
     "planned": ["day_plan"],
     "reviewed": ["day_plan", "critique", "plan_hash", "policy_findings", "policy_approved"],
     "dispatched": ["dispatched"],
@@ -213,6 +213,7 @@ async def execute_run(
             "run_id": run_id,
             "run_date": run_date(run_id),  # later agents do not see the run message
             "to_do": earlier_to_dos(),
+            "ahead": looking_ahead(run_date(run_id).split()[-1]),
             "trigger_source": trigger_source,
             "red_team": red_team,
         }

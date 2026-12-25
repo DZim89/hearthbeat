@@ -107,6 +107,8 @@ async def test_retry_after_failure_reuses_checkpoints_no_duplicate_actions():
 async def test_scheduled_then_manual_resume_records_mixed_provenance(monkeypatch):
     """A stale scheduled attempt taken over via manual resume keeps its
     immutable initial provenance and records the resume separately."""
+    from google.cloud import firestore
+
     from app import runcontrol
     from app.stores import db
 

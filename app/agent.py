@@ -108,7 +108,7 @@ def reads_state_only(callback_context, llm_request):
 GATHERED_FACTS = (
     "GATHERED FACTS\nDate of this run: {run_date}\nHome: {home_state}\nCalendar: {calendar}\n"
     "School mail: {school_mail}\nPresence/energy: {energy}\n"
-    "Earlier to-dos: {to_do}"
+    "Earlier to-dos: {to_do}\nLooking ahead: {ahead}"
 )
 
 
@@ -207,7 +207,11 @@ def make_planner() -> Agent:
             "one item for each of them. Speak to that person, name nobody else, and "
             "leave money out unless the topic is money. Most urgent first. Set to_do and "
             "due when somebody has to act. Leave earlier to-dos that are done out of the "
-            "briefing and the items, and word one that is still open the same way.\n\n" + TOKEN_RULES
+            "briefing and the items, and word one that is still open the same way. "
+            "From looking ahead, use only what changes what somebody has to do: a coat "
+            "for snow, a day without school, something to buy. A school day that it "
+            "does not mention is not known to be normal. Things running low are for "
+            "[[P_DAD]] only, with the topic household.\n\n" + TOKEN_RULES
             + "\n\n" + OUTSIDE_TEXT_RULES
         ),
         include_contents="none",
