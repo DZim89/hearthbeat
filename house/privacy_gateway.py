@@ -30,13 +30,31 @@ from dataclasses import dataclass
 
 from house import config, scrub
 
-DETECT_PROMPT = """You are a privacy scanner. List every span of PERSONAL
-INFORMATION in the text below: person names, phone numbers, email addresses,
-street addresses, school names, ID numbers. Ignore [[TOKENS]] — already handled.
+DETECT_PROMPT = """List every personal detail in the school email text below. Go through the text
+line by line and look for each kind:
+- name: every person or family, also a last name or first name alone, with the
+  title if there is one: teachers, coaches, nurses, officers, parents, children
+- school: the name of a school
+- phone, email, street address, ID number
+
+Copy each one exactly as it is written. Leave out [[TOKENS]], dates, times,
+prices, room numbers, clubs, events and book titles.
 
 Reply with ONLY a JSON array, no prose, e.g.:
-[{"text": "Jane Doe", "kind": "name"}, {"text": "555-0100", "kind": "phone"}]
+[{"text": "Coach Doe", "kind": "name"}, {"text": "555-0100", "kind": "phone"}]
 Reply [] if there is nothing.
+
+TEXT:
+The concert is May 3 at 6 PM. Ask Ms. Moreau or Jane Doe in Room 4.
+ANSWER:
+[{"text": "Ms. Moreau", "kind": "name"}, {"text": "Jane Doe", "kind": "name"}]
+
+TEXT:
+Thanks! Coach Pete
+ANSWER:
+[{"text": "Coach Pete", "kind": "name"}]
+
+Now the real one.
 
 TEXT:
 """
@@ -48,6 +66,7 @@ class ScrubResult:
     map_hits: int
     model_spans: int
     tier: str
+    spans: tuple[str, ...] = ()       # private: stays in the house
 
 
 class SpanParseError(RuntimeError):
@@ -194,14 +213,17 @@ def detect_pii(text: str) -> tuple[list[str], str]:
     return _detect_via_qwen(text), "qwen"
 
 
-def deep_scrub(text: str) -> ScrubResult:
+def deep_scrub(text: str, also: tuple[str, ...] = ()) -> ScrubResult:
+    """`also`: what the model found in another part of the same mail. A name
+    signed under the body is often missed when it stands alone in the subject."""
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     t1, hits1 = scrub.apply_map(text, tmap)          # deterministic PRE
     spans, tier = detect_pii(t1)                      # local model, in-house
-    t2 = scrub.redact_spans(t1, spans)                # model catches
+    t2 = scrub.redact_spans(t1, [*spans, *also])  # model catches
     t3, hits2 = scrub.apply_map(t2, tmap)             # deterministic POST
     scrub.assert_clean(t3, tmap)                      # hard guarantee
-    return ScrubResult(text=t3, map_hits=hits1 + hits2, model_spans=len(spans), tier=tier)
+    return ScrubResult(text=t3, map_hits=hits1 + hits2, model_spans=len(spans), tier=tier,
+                       spans=tuple(spans))
 
 
 def make_pii_detector_agent():

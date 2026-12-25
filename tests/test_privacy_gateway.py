@@ -39,7 +39,7 @@ def test_gemma_invalid_falls_back_to_valid_qwen(monkeypatch):
     monkeypatch.setattr(pg.config, "SIMULATED", False)
     monkeypatch.setattr(pg.config, "PRIVACY_TIER", "gemma")
     monkeypatch.setattr(pg, "_detect_via_ollama",
-                        lambda t: (_ for _ in ()).throw(pg.SpanParseError("prose")))
+                        lambda t, also=(): (_ for _ in ()).throw(pg.SpanParseError("prose")))
     monkeypatch.setattr(pg, "_detect_via_qwen", lambda t: ["Jane Doe"])
     spans, tier = pg.detect_pii("some text")
     assert spans == ["Jane Doe"] and tier == "qwen"
@@ -49,9 +49,9 @@ def test_both_tiers_invalid_raises(monkeypatch):
     monkeypatch.setattr(pg.config, "SIMULATED", False)
     monkeypatch.setattr(pg.config, "PRIVACY_TIER", "gemma")
     monkeypatch.setattr(pg, "_detect_via_ollama",
-                        lambda t: (_ for _ in ()).throw(pg.SpanParseError("prose")))
+                        lambda t, also=(): (_ for _ in ()).throw(pg.SpanParseError("prose")))
     monkeypatch.setattr(pg, "_detect_via_qwen",
-                        lambda t: (_ for _ in ()).throw(pg.SpanParseError("also prose")))
+                        lambda t, also=(): (_ for _ in ()).throw(pg.SpanParseError("also prose")))
     with pytest.raises(pg.SpanParseError):
         pg.detect_pii("some text")
 
@@ -82,12 +82,29 @@ def test_both_invalid_blocks_ingest_write(monkeypatch, tmp_path):
     monkeypatch.setattr(email_ingest.mail_guard, "model_verdict", lambda t: ("clean", "gemma"))
     monkeypatch.setattr(
         email_ingest, "deep_scrub",
-        lambda t: (_ for _ in ()).throw(pg.SpanParseError("both tiers invalid")),
+        lambda t, also=(): (_ for _ in ()).throw(pg.SpanParseError("both tiers invalid")),
     )
     with pytest.raises(pg.SpanParseError):
         email_ingest.ingest_file(eml)
     assert recorder.writes == 0          # nothing reached Firestore
     assert eml.exists()                  # file retained for retry — not moved
+
+
+def test_a_name_found_in_the_body_leaves_the_subject_too(monkeypatch, tmp_path):
+    eml = tmp_path / "mail.eml"
+    eml.write_bytes(b"From: a@b.c\nSubject: Party for Mr. Kowal\n\nMr. Kowal retires Friday.\n")
+    sent = []
+    recorder = _RecorderDB()
+    monkeypatch.setattr(recorder, "set", sent.append, raising=False)
+    monkeypatch.setattr(email_ingest, "db", lambda: recorder)
+    monkeypatch.setattr(email_ingest.config, "TOKEN_MAP_PATH",
+                        email_ingest.config.REPO_ROOT / "fixtures" / "token_map.fixture.json")
+    monkeypatch.setattr(email_ingest.mail_guard, "model_verdict", lambda t: ("clean", "qwen"))
+    monkeypatch.setattr(pg, "detect_pii",
+                        lambda t: (["Mr. Kowal"] if "retires" in t else [], "qwen"))
+    email_ingest.ingest_file(eml)
+    assert sent[0]["subject"] == "Party for [[REDACTED_0]]"
+    assert sent[0]["body"] == "[[REDACTED_0]] retires Friday."
 
 
 # ---- _detect_fixture fail-closed -------------------------------------------

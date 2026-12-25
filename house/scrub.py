@@ -193,9 +193,14 @@ def rehydrate(text: str, tmap: TokenMap) -> str:
 
 
 def redact_spans(text: str, spans: list[str]) -> str:
-    """Replace model-flagged spans with numbered redaction markers."""
+    """Replace model-flagged spans with numbered redaction markers. Tokens stay
+    whole: a small model also reports "P_KID2" out of "[[P_KID2]]"."""
     for i, span in enumerate(s for s in spans if s and s.strip()):
-        text = text.replace(span, f"[[REDACTED_{i}]]")
+        if not TOKEN_RE.fullmatch(span):
+            text = re.sub(
+                f"({re.escape(span)})|{TOKEN_RE.pattern}",
+                lambda m, i=i: f"[[REDACTED_{i}]]" if m[1] else m[0], text,
+            )
     return text
 
 

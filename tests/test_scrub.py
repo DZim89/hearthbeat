@@ -75,6 +75,13 @@ def test_redact_spans():
     assert "[[REDACTED_0]]" in out and "[[REDACTED_1]]" in out
 
 
+def test_redact_spans_keeps_tokens_whole():
+    text = "[[P_KID2]] owes $12. Coach KID2, P_KID2"
+    out = scrub.redact_spans(text, ["P_KID2", "[[P_KID2]]", "Coach KID2"])
+    assert out == "[[P_KID2]] owes $12. [[REDACTED_2]], [[REDACTED_0]]"
+    assert scrub.redact_spans("Ask [[P_DAD]] Ruiz", ["[[P_DAD]] Ruiz"]) == "Ask [[REDACTED_0]]"
+
+
 def test_hashed_scan_detects_leak_without_plaintext(tmap):
     hashes = set(scrub.salted_alias_hashes(tmap))
     alias = tmap.entries[0].aliases[0]

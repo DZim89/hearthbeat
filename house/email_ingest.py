@@ -62,8 +62,8 @@ def ingest_file(path: Path) -> None:
         _finish(path, doc_id, "held")
         return
 
-    scrub_subject = deep_scrub(screened.subject)
     scrub_body = deep_scrub(screened.body)
+    scrub_subject = deep_scrub(screened.subject, also=scrub_body.spans)
     map_hits = screened.map_hits + scrub_subject.map_hits + scrub_body.map_hits
 
     db().collection(MAIL).document(doc_id).set(
