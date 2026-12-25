@@ -99,7 +99,8 @@ def ingest_waiting(retries: dict[str, tuple[int, float, str]], now: float) -> No
             if sent and sent == _doc_id(path.read_bytes()):
                 mail_guard.shelve(path, "processed")   # only the move is left to do
             else:
-                sent = ""
+                if sent:               # another mail took this name: start its count anew
+                    tries, sent = 0, ""
                 ingest_file(path)
             retries.pop(str(path), None)
         except Exception as e:  # noqa: BLE001

@@ -524,6 +524,11 @@ def test_sent_mail_is_never_reported_as_held(ingest, monkeypatch, tmp_path):
     assert len(asked) == 1                               # sent once, not once per try
     path.write_bytes(b"Subject: hi\n\nPicnic moved to Monday.\n")
     stuck[0] = False
+    with monkeypatch.context() as m:                     # one failure is try 1 for the new mail
+        m.setattr(g, "model_verdict", lambda t: (_ for _ in ()).throw(g.ScreenError("down")))
+        email_ingest.ingest_waiting(retries, now)
+    assert path.exists() and retries[str(path)][0] == 1
+    now += 600
     email_ingest.ingest_waiting(retries, now)
     assert not path.exists() and retries == {}
     assert len(asked) == 2                               # new mail under the same name is read
