@@ -20,8 +20,23 @@ from house import config, events, mail_guard, scrub
 from house.privacy_gateway import deep_scrub
 
 
-class AlreadySent(Exception):
-    """The mail went through; only moving its file failed. Carries its id."""
+class NotMoved(Exception):
+    """The mail was dealt with, sent or held; only moving its file failed.
+    Later tries just move it. Screening it again could end differently."""
+
+    def __init__(self, doc_id: str, folder: str):
+        super().__init__(f"could not move a mail to {folder}/")
+        self.doc_id, self.folder = doc_id, folder
+
+
+def _finish(path: Path, doc_id: str, folder: str) -> None:
+    try:
+        mail_guard.shelve(path, folder)
+        mail_guard.forget(path)
+    except OSError as e:
+        if folder == "held":
+            mail_guard.held_but_not_moved(path)
+        raise NotMoved(doc_id, folder) from e
 
 
 def _doc_id(raw: bytes) -> str:
@@ -38,12 +53,12 @@ def ingest_file(path: Path) -> None:
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     screened = mail_guard.screen(mail_guard.read_mail(msg), tmap)
     if screened.held:
-        mail_guard.shelve(path, "held")
         events.emit(
             "school_mail_held", doc_id=doc_id, reasons=screened.reasons,
             screen_tier=screened.tier,
         )
         print(f"[ingest] mail {doc_id} HELD for a person: {', '.join(screened.reasons)}")
+        _finish(path, doc_id, "held")
         return
 
     scrub_subject = deep_scrub(screened.subject)
@@ -71,14 +86,11 @@ def ingest_file(path: Path) -> None:
         privacy_tier=scrub_body.tier,
         screen_tier=screened.tier,
     )
-    try:
-        mail_guard.shelve(path, "processed")
-    except OSError as e:
-        raise AlreadySent(doc_id) from e
     print(
         f"[ingest] {path.name}: map_hits={map_hits} "
         f"gemma_spans={scrub_body.model_spans + scrub_subject.model_spans} tier={scrub_body.tier}"
     )
+    _finish(path, doc_id, "processed")
 
 
 MAX_TRIES = 10  # with the waits below, about 40 minutes: a model restart is shorter
@@ -88,27 +100,28 @@ def _wait_after(tries: int) -> float:
     return min(10 * 2 ** (tries - 1), 600)
 
 
-def ingest_waiting(retries: dict[str, tuple[int, float, str]], now: float) -> None:
+def ingest_waiting(retries: dict[str, tuple], now: float) -> None:
     """One pass over the folder. `retries` maps a path to (tries, not before,
-    id of the mail if it was already sent)."""
+    (id, folder) of a mail that only has to be moved, or None)."""
     for path in sorted(config.WATCH_DIR.glob("*.eml")):
-        tries, not_before, sent = retries.get(str(path), (0, 0.0, ""))
+        tries, not_before, done = retries.get(str(path), (0, 0.0, None))
         if now < not_before:
             continue
         try:
-            if sent and sent == _doc_id(path.read_bytes()):
-                mail_guard.shelve(path, "processed")   # only the move is left to do
+            if done and done[0] == _doc_id(path.read_bytes()):
+                _finish(path, *done)
             else:
-                if sent:               # another mail took this name: start its count anew
-                    tries, sent = 0, ""
+                if done:               # another mail took this name: start its count anew
+                    tries, done = 0, None
+                    mail_guard.forget(path)
                 ingest_file(path)
             retries.pop(str(path), None)
         except Exception as e:  # noqa: BLE001
             tries += 1
-            sent = str(e) if isinstance(e, AlreadySent) else sent
-            retries[str(path)] = (tries, now + _wait_after(tries), sent)
+            done = (e.doc_id, e.folder) if isinstance(e, NotMoved) else done
+            retries[str(path)] = (tries, now + _wait_after(tries), done)
             print(f"[ingest] a mail failed (try {tries}/{MAX_TRIES}): {type(e).__name__}: {e}")
-            if tries < MAX_TRIES or sent:
+            if tries < MAX_TRIES or done:
                 continue      # sent mail never goes to failed/: nobody has to read it
             try:
                 mail_guard.shelve(path, "failed")  # a person is told: held_notice()
@@ -121,7 +134,7 @@ def ingest_waiting(retries: dict[str, tuple[int, float, str]], now: float) -> No
 def main() -> None:
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     print(f"[ingest] watching {config.WATCH_DIR}")
-    retries: dict[str, tuple[int, float, str]] = {}
+    retries: dict[str, tuple] = {}
     while True:
         ingest_waiting(retries, time.monotonic())
         time.sleep(10)

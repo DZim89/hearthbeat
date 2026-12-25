@@ -89,9 +89,10 @@ def test_unscreened_mail_is_counted_but_not_returned(monkeypatch):
     assert out["unscreened"] == 2
 
 
-def test_the_run_date_comes_from_the_run_itself():
+def test_the_run_date_comes_from_the_run_itself(monkeypatch):
+    monkeypatch.setattr(runcontrol, "today_run_id", lambda: "2027-01-01")
     assert runcontrol.run_date("2026-12-24") == "Thursday 2026-12-24"
-    assert runcontrol.run_date("demo").endswith(runcontrol.today_run_id())
+    assert runcontrol.run_date("demo") == "Friday 2027-01-01"
 
 
 def test_unscreened_mail_does_not_crowd_out_screened_mail(monkeypatch):

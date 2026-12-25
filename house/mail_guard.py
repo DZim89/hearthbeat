@@ -163,26 +163,32 @@ def _shows(d: dict[str, str]) -> bool:
     return d.get("display", "none") != "none" or d.get("visibility") == "visible"
 
 
+_AS_AROUND = ("inherit", "unset", "revert", "revert-layer")
+
+
 def _tiny_font(d: dict[str, str]) -> bool | None:
-    if "font-size" not in d and "font" not in d:
+    """None if the size stays what it is around the element."""
+    value = d.get("font-size", d.get("font", ""))
+    if not value or value in _AS_AROUND:
         return None
-    for m in _SIZE.finditer(d.get("font-size", d.get("font", "")).replace("/", " / ")):
+    if "(" in value:                     # calc() and the like: not certain
+        return False
+    for m in _SIZE.finditer(value.replace("/", " / ")):
         size, unit = float(m[1]), m[2]
         if unit or not size:             # skips the weight in "font: 700 16px"
             return not size or unit in ("px", "pt") and size <= 1
-    return None if d.get("font-size") == "inherit" else False
+    return False
 
 
 def _inherited(d: dict[str, str], unseen: frozenset[str]) -> frozenset[str]:
     """Ways text is unseen that an element inside can undo. Newsletters set
     font-size:0 on a wrapper and a real size on the text."""
-    found = {
-        "font": _tiny_font(d),
-        "visibility": d["visibility"] != "visible" if "visibility" in d else None,
-        "color": d["color"] == "transparent" if "color" in d else None,
-    }
+    found = {"font": _tiny_font(d)}
+    for name, hiding in (("visibility", ("hidden", "collapse")), ("color", ("transparent",))):
+        value = d.get(name, "inherit")
+        found[name] = None if value in _AS_AROUND else value in hiding
     for name, hides in found.items():
-        if hides is not None and d.get(name) != "inherit":
+        if hides is not None:
             unseen = unseen | {name} if hides else unseen - {name}
     return unseen
 
@@ -456,6 +462,7 @@ def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
 # ---- telling a person ------------------------------------------------------
 
 _SET_ASIDE = ("held", "failed")
+_held_in_place: set[Path] = set()   # held, but the file would not move
 _told_in_place: set[Path] = set()   # told about, but the file would not move
 
 
@@ -464,14 +471,16 @@ def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
     aside that nobody has been told about yet, from local folders only. Carries
     no sender or subject, since either could be the attack."""
     cutoff = time.time() - older_than_s
-    files = []
+    waiting = sorted(_held_in_place.copy())
     for folder in _SET_ASIDE:
-        for path in sorted((config.WATCH_DIR / folder).glob("*.eml")):
-            try:
-                if path not in _told_in_place and path.stat().st_mtime <= cutoff:
-                    files.append(path)
-            except FileNotFoundError:       # a person moved it just now
-                continue
+        waiting += sorted((config.WATCH_DIR / folder).glob("*.eml"))
+    files = []
+    for path in waiting:
+        try:
+            if path not in _told_in_place and path.stat().st_mtime <= cutoff:
+                files.append(path)
+        except FileNotFoundError:       # moved just now, by a person or by us
+            continue
     if not files:
         return "", []
     what = "1 school email was held back. Please read it" if len(files) == 1 else (
@@ -480,12 +489,24 @@ def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
     return f"{what} in your own inbox.", files
 
 
+def held_but_not_moved(path: Path) -> None:
+    """So that a person is still told about it."""
+    _held_in_place.add(path)
+
+
+def forget(path: Path) -> None:
+    """The file has moved, or another mail now has its name."""
+    _held_in_place.discard(path)
+    _told_in_place.discard(path)
+
+
 def mark_told(files: list[Path]) -> None:
     """Only after the notification went out. Until then every notice repeats.
     A file that cannot be moved is remembered instead, until the next restart."""
     for path in files:
         try:
             shelve(path, "told")
+            forget(path)
         except OSError as e:
             _told_in_place.add(path)
             print(f"[mail_guard] could not mark a held email as told: {e}")
