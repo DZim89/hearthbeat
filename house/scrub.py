@@ -192,25 +192,41 @@ def rehydrate(text: str, tmap: TokenMap) -> str:
     return text
 
 
+_NAME_OR_MONTH = {"April", "May", "June", "August"}
+
+
+def _is_date(start: int, end: int, text: str) -> bool:
+    return bool(re.match(r"\s+\d", text[end:end + 9])
+                or re.search(r"\d(?:st|nd|rd|th)?\s+(?:of\s+)?$", text[max(0, start - 12):start]))
+
+
 def _places(span: str, text: str) -> list[tuple[int, int]]:
-    """Where a flagged span stands: as whole words if it does, or else anywhere. A
-    line break in it does not matter, and nor do capitals unless it is one plain
-    word: "Will" is a name, "will" is not."""
+    """Everywhere a flagged span stands, glued to other text or not. Line breaks and
+    capitals do not matter, except for one plain word: "Will" is a name and "will"
+    is not. A short one that starts a longer word is left there if it also stands
+    alone: "Bea" is not in "Beach", but "Kowalski" is in "Kowalskis". A teacher
+    called May does not take "May 3" out of a mail."""
     pattern = r"\s+".join(map(re.escape, span.split()))
-    case = re.IGNORECASE if re.search(r"[\s@\d]", span.strip()) else 0
-    whole = [m.span() for m in re.finditer(rf"(?<!\w){pattern}(?!\w)", text, case)]
-    return whole or [m.span() for m in re.finditer(pattern, text)]
+    if not span.strip().isalpha():
+        return [m.span() for m in re.finditer(pattern, text, re.IGNORECASE)]
+    places = [m.span() for m in re.finditer(pattern, text)]
+    if span.strip() in _NAME_OR_MONTH:
+        places = [(a, b) for a, b in places if not _is_date(a, b, text)]
+    alone = [(a, b) for a, b in places if not text[b:b + 1].islower()]
+    return alone if alone and len(span.strip()) < 5 else places
 
 
-def redact_spans(text: str, spans: list[str]) -> str:
+def redact_spans(text: str, spans: list[str], known_tokens: frozenset[str] = frozenset()) -> str:
     """Replace model-flagged spans with numbered redaction markers. Spans that
-    overlap ("Jane", "Jane Doe") go together, so no piece of one is left. Tokens
-    stay whole: a small model also reports "P_KID2" out of "[[P_KID2]]"."""
+    overlap ("Jane", "Jane Doe") go together, so no piece of one is left. KNOWN
+    tokens stay whole: a small model also reports "P_KID2" out of "[[P_KID2]]".
+    Anything else in double brackets goes with its brackets."""
     tokens = [m.span() for m in TOKEN_RE.finditer(text)]
+    known = [(a, b) for a, b in tokens if text[a:b] in known_tokens]
     found = []
     for i, span in enumerate(s for s in spans if s and s.strip()):
         for start, end in _places(span, text):
-            if any(a <= start and end <= b for a, b in tokens):
+            if any(a <= start and end <= b for a, b in known):
                 continue
             touched = [t for t in tokens if t[0] < end and start < t[1]]
             found.append((min([start, *(a for a, _ in touched)]),

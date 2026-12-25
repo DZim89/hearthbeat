@@ -77,7 +77,7 @@ def test_redact_spans():
 
 def test_redact_spans_keeps_tokens_whole():
     text = "[[P_KID2]] owes $12. Coach KID2, P_KID2"
-    out = scrub.redact_spans(text, ["P_KID2", "[[P_KID2]]", "Coach KID2"])
+    out = scrub.redact_spans(text, ["P_KID2", "[[P_KID2]]", "Coach KID2"], frozenset(["[[P_KID2]]"]))
     assert out == "[[P_KID2]] owes $12. [[REDACTED_2]], [[REDACTED_0]]"
     assert scrub.redact_spans("Ask [[P_DAD]] Ruiz", ["[[P_DAD]] Ruiz"]) == "Ask [[REDACTED_0]]"
 
@@ -88,6 +88,14 @@ def test_redact_spans_keeps_tokens_whole():
     ("ask mr. kowal\nor Mr.\nKowal", ["Mr. Kowal"], "ask [[REDACTED_0]]\nor [[REDACTED_0]]"),
     ("Will will swim. Beach day, Bea!", ["Will", "Bea"], "[[REDACTED_0]] will swim. Beach day, [[REDACTED_1]]!"),
     ("MsLund wrote", ["Lund"], "Ms[[REDACTED_0]] wrote"),                  # glued: still goes
+    ("Coach Bram, CoachBram", ["Bram"], "Coach [[REDACTED_0]], Coach[[REDACTED_0]]"),
+    ("Trip May 3 or 4th of May. Thanks, May", ["May"], "Trip May 3 or 4th of May. Thanks, [[REDACTED_0]]"),
+    ("Trip on May 3", ["May"], "Trip on May 3"),
+    ("Lund and MsLund, xjane doe", ["Lund", "Jane Doe"],
+     "[[REDACTED_0]] and Ms[[REDACTED_0]], x[[REDACTED_1]]"),
+    ("Ask Kowalski or the Kowalskis", ["Kowalski"], "Ask [[REDACTED_0]] or the [[REDACTED_0]]s"),
+    ("Call 555-0100 or 555-0100x23", ["555-0100"], "Call [[REDACTED_0]] or [[REDACTED_0]]x23"),
+    ("Meet [[MOREAU]] at 4", ["MOREAU"], "Meet [[REDACTED_0]] at 4"),      # not one of ours
     ("Call [[P_DAD]] Ruiz", ["DAD]] Ruiz"], "Call [[REDACTED_0]]"),         # no half token
 ])
 def test_redact_spans_leaves_no_piece(text, spans, out):

@@ -221,7 +221,8 @@ def deep_scrub_parts(*texts: str) -> list[ScrubResult]:
     everything = list(dict.fromkeys(s for spans, _ in detected for s in spans))
     out = []
     for (text, before), (spans, tier) in zip(mapped, detected):
-        text, after = scrub.apply_map(scrub.redact_spans(text, everything), tmap)    # POST
+        text = scrub.redact_spans(text, everything, tmap.tokens())
+        text, after = scrub.apply_map(text, tmap)                 # deterministic POST
         scrub.assert_clean(text, tmap)                            # hard guarantee
         out.append(ScrubResult(text, map_hits=before + after, model_spans=len(spans), tier=tier))
     return out
