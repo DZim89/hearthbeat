@@ -89,13 +89,10 @@ class Screened:
 _BLOCKS = ("block", "table", "flex", "grid", "list-item")
 _ZERO = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:px|pt|em|rem|%)?")
 # All four edges the same: rect(0 0 0 0), rect(1px, 1px, 1px, 1px).
-_EMPTY_CLIP = re.compile(r"rect\( ?(\d{1,4})(?:px)?(?:[ ,]{1,3}\1(?:px)?){3} ?\)")
-_FAR_OFF = re.compile(r"-(?:999|\d{4,})")
 _SIZE = r"(\d{0,6}\.?\d{1,6})(px|pt|em|rem|%)?"
 _FONT_SIZE = re.compile(_SIZE)
-_FONT = re.compile(                      # the short form, and nothing looser
-    r"(?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]00) ){0,4}" + _SIZE
-    + r"(?: ?/ ?(?:normal|\d{0,6}\.?\d{1,6}(?:px|pt|em|rem|%)?))? [\"']?[^\W\d][^()]*")
+_FONT = re.compile(                      # only a size and a family, as in "0/0 a"
+    _SIZE + r"(?: ?/ ?(?:normal|\d{0,6}\.?\d{1,6}(?:px|pt|em|rem|%)?))? [\"']?[^\W\d][^()]*")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
 # Every other tag separates words. These may or may not ("<b>Ri</b>ley", but also
 # two spans styled as blocks), and so may a comment. See handle_data.
@@ -122,8 +119,7 @@ def _no_comments(css: str) -> str:
 
 
 # A short form also sets the long forms before it. "all" sets everything.
-_ALSO_SETS = {"font": ("font-size",), "margin": ("margin-left",), "inset": ("left", "top", "right"),
-              "overflow": ("overflow-x", "overflow-y")}
+_ALSO_SETS = {"font": ("font-size",), "overflow": ("overflow-x", "overflow-y")}
 
 
 def _declared(css: str) -> dict[str, str]:
@@ -146,31 +142,21 @@ def _declared(css: str) -> dict[str, str]:
 
 def _hides(d: dict[str, str], tag: str = "span") -> bool:
     """Hides the element and everything in it, whatever is set further inside.
-    Only what is certain counts: text wrongly called hidden is lost, text wrongly
-    called visible is still screened by the rules and the model."""
+    Only the plain, common ways count. Text wrongly called hidden is lost, but
+    text wrongly called visible is still screened by the rules and the model, so
+    text moved off the page, clipped or scaled away is left to those."""
     def zero(name: str) -> bool:
         return bool(_ZERO.fullmatch(d.get(name, "")))
 
-    # A height of 0 does nothing to an inline element or a table cell, and an
-    # offset does nothing without a position.
+    # A height of 0 does nothing to an inline element or a table cell.
     display = d.get("display", "inline" if tag in _INLINE | _TABLE else "block")
     clipped = display.startswith(("block", "flex", "grid", "inline-block")) and "hidden" in (
         d.get("overflow", "") + d.get("overflow-x", "") + d.get("overflow-y", "")
     )
-    offsets = ["text-indent", "margin-left"]
-    placed = d.get("position") in ("absolute", "fixed", "relative")
-    if placed:
-        offsets += ["left", "top", "right"]
-    return (
-        d.get("display") == "none"
-        or zero("opacity")
-        or clipped and any(
-            (zero(x) or zero("max-" + x)) and "min-" + x not in d for x in ("height", "width")
-        )
-        or any(_FAR_OFF.match(d.get(x, "")) for x in offsets)
-        or "scale(0)" in d.get("transform", "")
-        or d.get("position") in ("absolute", "fixed") and bool(_EMPTY_CLIP.fullmatch(d.get("clip", "")))
+    flat = (zero("height") or zero("max-height")) and all(
+        zero(x) for x in d if x.startswith(("min-height", "padding"))    # room to show text
     )
+    return d.get("display") == "none" or zero("opacity") or clipped and flat
 
 
 def _shows(d: dict[str, str]) -> bool:

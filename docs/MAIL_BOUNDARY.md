@@ -12,7 +12,7 @@ the contest entry (tag `submission-2026-08-31`) and is not in the demo video.
 
 | Step | Where | What it does |
 |---|---|---|
-| Visible text | `house/mail_guard.py` | Separates what a reader sees from what the markup hides, for the common ways of hiding. Hidden text is not sent, and the fixed rules still check it. |
+| Visible text | `house/mail_guard.py` | Separates what a reader sees from what the markup hides, for the few plain ways of hiding. Hidden text is not sent, and the fixed rules still check it. |
 | Fixed rules | `app/untrusted.py` | Known injection shapes: overriding instructions, chat-role markup, speaking to an AI, naming our actions or entities, asking for secrecy, lookalike letters, encoded blobs, and our own `[[TOKEN]]` syntax. |
 | Local model | `house/mail_guard.py` | Gemma, then Qwen, reads the text before links and names are taken out, cut to the length that may be sent, and answers `clean` or `suspicious`. It can only make the result stricter. |
 | Cleaning | `house/mail_guard.py` | Web links in the usual forms become `[link]`. Double brackets are removed. |
@@ -39,8 +39,8 @@ never as quoted text.
   action whitelist and by permission slips, which do not depend on this file.
 - A bare address with a rare ending and no path, like `home.it`, is not treated
   as a link, because it is usually a missing space.
-- Text hidden in an unusual way can count as visible. It then goes through the
-  rules and the model like any other text.
+- Text hidden any other way, such as moved off the page, counts as visible. It
+  goes through the rules and the model, and can be sent, like any other text.
 - It is not a browser. Styles it cannot be sure about are meant to count as
   visible, but one it reads wrongly could leave out a line that a reader would
   see, without a notice.
