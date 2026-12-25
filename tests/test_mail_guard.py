@@ -229,6 +229,7 @@ def test_text_a_reader_can_see_is_not_dropped(css, element):
 @pytest.mark.parametrize("style", [
     "line-height:normal", "font-size:medium", "max-height:none", "line-height:0", "max-height:0",
     "opacity:0.9", "height:0.5em;overflow:hidden", "font:700 16px/1 Arial", "margin-left:-20px",
+    "position:absolute;clip:rect(0px,500px,500px,0px)", "clip:rect(0,0,0,0)", "left:-9999px",
     "mso-hide:all", "display:none;display:block", "font-size:1em", "width:100px;overflow:hidden",
 ])
 def test_ordinary_styles_do_not_lose_a_deadline(style):
@@ -240,10 +241,20 @@ def test_ordinary_styles_do_not_lose_a_deadline(style):
     "font-size:0", "font:0/0 a", "font-size: 0.0px", "font-size:1px", "font-size:.5pt",
     "max-height:0;overflow:hidden", "opacity:0", "visibility: hidden !important", "text-indent:-9999px",
     "display:block;display:none", "display:none/* unclosed",
+    "position:absolute;clip:rect(0,0,0,0)", "position:absolute; clip: rect(1px 1px 1px 1px)",
 ])
 def test_hiding_styles_hide(style):
     mail = _html(f'<p style="{style}">Unseen.</p><p>Thanks.</p>')
     assert mail.body == "Thanks." and "Unseen." in mail.hidden
+
+
+@pytest.mark.parametrize("html", [
+    '<table><tr><td style="height:0;overflow:hidden">{}</td></tr></table>',
+    '<span style="max-height:0;overflow:hidden">{}</span>',
+    '<style>.a{{height:0;overflow:hidden}}</style><span class="a">{}</span>',
+])
+def test_a_zero_height_that_does_nothing_is_ignored(html):
+    assert _html(html.format("Slips are due.")).body == "Slips are due."
 
 
 def test_hidden_words_split_by_tags_are_still_screened(clean_model):

@@ -88,6 +88,8 @@ class Screened:
 
 _BLOCKS = ("block", "table", "flex", "grid", "list-item")
 _ZERO = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:px|pt|em|rem|%)?")
+# All four edges the same: rect(0 0 0 0), rect(1px, 1px, 1px, 1px).
+_EMPTY_CLIP = re.compile(r"rect\( ?(\d{1,4})(?:px)?(?:[ ,]{1,3}\1(?:px)?){3} ?\)")
 _FAR_OFF = re.compile(r"-(?:999|\d{4,})")
 _SIZE = re.compile(r"(?:^| )(\d{0,6}\.?\d{1,6})(px|pt|em|rem|%)?(?![\w.])")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
@@ -124,21 +126,30 @@ def _declared(css: str) -> dict[str, str]:
     return out
 
 
-def _hides(d: dict[str, str]) -> bool:
+def _hides(d: dict[str, str], tag: str = "span") -> bool:
     """Hides the element and everything in it, whatever is set further inside.
     Only what is certain counts: text wrongly called hidden is lost, text wrongly
     called visible is still screened by the rules and the model."""
     def zero(name: str) -> bool:
         return bool(_ZERO.fullmatch(d.get(name, "")))
 
-    clipped = "hidden" in (d.get("overflow", "") + d.get("overflow-x", "") + d.get("overflow-y", ""))
+    # A height of 0 does nothing to an inline element or a table cell, and an
+    # offset does nothing without a position.
+    display = d.get("display", "inline" if tag in _INLINE | _TABLE else "block")
+    clipped = display.startswith(("block", "flex", "grid", "inline-block")) and "hidden" in (
+        d.get("overflow", "") + d.get("overflow-x", "") + d.get("overflow-y", "")
+    )
+    offsets = ["text-indent", "margin-left"]
+    placed = d.get("position") in ("absolute", "fixed", "relative")
+    if placed:
+        offsets += ["left", "top", "right"]
     return (
         d.get("display") == "none"
         or zero("opacity")
         or clipped and any(map(zero, ("height", "width", "max-height", "max-width")))
-        or any(_FAR_OFF.match(d.get(x, "")) for x in ("left", "top", "right", "text-indent", "margin-left"))
+        or any(_FAR_OFF.match(d.get(x, "")) for x in offsets)
         or "scale(0)" in d.get("transform", "")
-        or d.get("clip", "").replace(" ", "").startswith("rect(0")
+        or placed and bool(_EMPTY_CLIP.fullmatch(d.get("clip", "")))
     )
 
 
@@ -266,7 +277,7 @@ class _HtmlText(HTMLParser):
             tag in ("script", "style", "head", "template", "noscript", "title")
             or "hidden" in a
             or not shown and bool((names | {tag + n for n in names}) & self._hidden_names)
-            or _hides(style)
+            or _hides(style, tag)
         )
         self._stack.append((tag, hides, block, self._unseen))
         self._unseen = _inherited(style, self._unseen)
