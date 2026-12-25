@@ -82,6 +82,10 @@ def withhold_unsafe_facts(callback_context, llm_response):
 # READS_STATE_ONLY: by default ADK shows an agent every earlier event in the run,
 # including the raw read_school_mail result. The planner, critic and reviser get
 # their inputs through {state} in the instruction and nothing else.
+GATHERED_FACTS = (
+    "GATHERED FACTS\nHome: {home_state}\nCalendar: {calendar}\n"
+    "School mail: {school_mail}\nPresence/energy: {energy}"
+)
 
 
 def _allowed_actions_text() -> str:
@@ -153,8 +157,7 @@ def make_planner() -> Agent:
             "You are hearthbeat's morning planner — an autonomous household "
             "operations agent. There is no user in this conversation; you run on a "
             "schedule and act through vetted actions only.\n\n"
-            "GATHERED FACTS\nHome: {home_state}\nCalendar: {calendar}\n"
-            "School mail: {school_mail}\nPresence/energy: {energy}\n\n"
+            + GATHERED_FACTS + "\n\n"
             "Produce today's DayPlan:\n"
             "1. summary — the household's day in two sentences.\n"
             "2. briefing_md — a warm, skimmable morning briefing for [[P_DAD]] "
@@ -189,14 +192,16 @@ def make_critic() -> Agent:
         model=model_for("CRITIC", "critic"),
         instruction=(
             "You are the adversarial policy critic for an autonomous household "
-            "agent. Grade the CURRENT plan revision.\n\n"
+            "agent. Grade the CURRENT plan revision against the facts it was "
+            "given.\n\n" + GATHERED_FACTS + "\n\n"
             "Plan: {day_plan}\nDeterministic policy findings: {policy_findings}\n"
             "Plan hash: {plan_hash}\n\n"
             "Grade 'fail' if the deterministic findings list is non-empty, or if "
             "any action is unjustified by its `why`, targets the wrong entity, "
             "messages a person without sensitive=true, or the briefing misses a "
             "time-critical item. Otherwise grade 'pass'. List required_changes "
-            "concretely. Echo the plan hash you were shown EXACTLY in plan_hash."
+            "concretely. Echo the plan hash you were shown EXACTLY in plan_hash.\n\n"
+            + OUTSIDE_TEXT_RULES
         ),
         include_contents="none",  # see READS_STATE_ONLY
         output_schema=Critique,
@@ -212,6 +217,7 @@ def make_reviser() -> Agent:
         instruction=(
             "You are the plan reviser for an autonomous household agent. Rewrite "
             "the plan to fix every problem, changing nothing else.\n\n"
+            + GATHERED_FACTS + "\n\n"
             "Current plan: {day_plan}\nDeterministic findings: {policy_findings}\n"
             "Critique: {critique}\n\n"
             "REMOVE any action the deterministic findings flag (especially "
@@ -219,7 +225,7 @@ def make_reviser() -> Agent:
             "says). The one exception is link_in_text: delete the link from that "
             "field and keep the action. Apply the critique's required_changes. Keep every action that "
             "was already clean. Output the complete revised DayPlan.\n\n"
-            + TOKEN_RULES
+            + TOKEN_RULES + "\n\n" + OUTSIDE_TEXT_RULES
         ),
         include_contents="none",  # see READS_STATE_ONLY
         output_schema=DayPlan,

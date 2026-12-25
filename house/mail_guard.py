@@ -26,7 +26,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from app import untrusted
-from house import config
+from house import config, scrub
 from house.privacy_gateway import ollama_generate, qwen_chat
 
 GUARD_VERSION = 1
@@ -290,20 +290,26 @@ def _forged_token(text: str, known_tokens: frozenset[str]) -> bool:
     return any(t in text for t in known_tokens) or "[[REDACTED_" in text
 
 
-def _defang(text: str) -> str:
-    text = re.sub(r"\[{2,}", "(", text)
-    text = re.sub(r"\]{2,}", ")", text)
-    return untrusted.strip_links(text)
+def _outgoing(text: str, tmap: scrub.TokenMap, limit: int) -> str:
+    """The text that may leave: no links, no token syntax, no invisible
+    characters. Where an invisible character touched a word, the family names
+    are replaced once BEFORE it is removed ("Sam|Grade"); deep_scrub then
+    catches the names that removing it puts back together ("Ri|ley")."""
+    text, _ = untrusted.canonicalize(text, gap=untrusted.GAP)
+    text = untrusted.strip_links(re.sub(r"\]{2,}", ")", re.sub(r"\[{2,}", "(", text)))
+    if untrusted.GAP in text:
+        text, _ = scrub.apply_map(text, tmap)
+        text = text.replace(untrusted.GAP, "")
+    return text.strip()[:limit]
 
 
-def screen(mail: Mail, known_tokens: frozenset[str] = frozenset()) -> Screened:
-    subject, _ = untrusted.canonicalize(mail.subject)
-    body, _ = untrusted.canonicalize(mail.body)
-    subject, body = " ".join(subject.split())[:MAX_SUBJECT], body.strip()[:MAX_BODY]
+def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
+    subject, body = (untrusted.canonicalize(x)[0].strip() for x in (mail.subject, mail.body))
+    subject, body = " ".join(subject.split())[:MAX_SUBJECT], body[:MAX_BODY]
 
     raw = "\n".join((mail.subject, mail.body, mail.hidden))
     reasons = untrusted.scan(raw)
-    if _forged_token(untrusted.canonicalize(raw.replace("\u200b", ""))[0], known_tokens):
+    if _forged_token(untrusted.canonicalize(raw)[0], tmap.tokens()):
         reasons.append("forged_token")
     if mail.too_deep:
         reasons.append("unusual_markup")
@@ -315,7 +321,10 @@ def screen(mail: Mail, known_tokens: frozenset[str] = frozenset()) -> Screened:
     verdict, tier = model_verdict(f"{subject}\n\n{body}")
     if verdict != "clean":
         return Screened("", "", ["model_flagged"], tier)
-    return Screened(_defang(subject), _defang(body), [], tier)
+    return Screened(
+        " ".join(_outgoing(mail.subject, tmap, MAX_SUBJECT).split()),
+        _outgoing(mail.body, tmap, MAX_BODY), [], tier,
+    )
 
 
 # ---- telling a person ------------------------------------------------------

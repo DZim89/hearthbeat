@@ -17,12 +17,21 @@ import unicodedata
 
 LINK_PLACEHOLDER = "[link]"
 
+# Endings a bare address is recognised by. Not every ending that exists: "home.it
+# is raining" is a typo far more often than an address.
+_ENDINGS = (
+    "com|org|net|edu|gov|mil|info|biz|io|ly|xyz|ru|cn|ca|uk|au|nz|eu|de|fr|us|co|tv|gg"
+    "|app|dev|site|website|online|shop|store|link|click|top|vip|win|bid|loan|cash|money|bank"
+    "|school|academy|education|church|club|tech|cloud|email|page|xn--[a-z0-9-]{1,59}"
+)
+_HOST = r"(?:[a-z0-9-]{1,63}\.){1,6}"
+_REST = r"[/?:#][^\s<>\"')]"
 _LINK_RE = re.compile(
-    r"(?i:\b(?:[a-z][a-z0-9+.-]{1,20}://|mailto:|www\.)[^\s<>\"')]+)"       # scheme or www.
-    r"|(?<![@\w.-])(?:[a-z0-9-]{1,63}\.){1,6}[a-z]{2,24}[/?:#][^\s<>\"')]+"  # host.tld/path
-    r"|(?<![@\w.-])(?i:(?:[a-z0-9-]{1,63}\.){1,6}"                          # bare host.tld
-    r"(?:com|org|net|edu|gov|info|biz|io|ly|xyz|ru|cn|top|app|dev|site|online|shop|xn--[a-z0-9-]{1,59}))"
-    r"\b(?:[/?:#][^\s<>\"')]*)?"
+    r"(?i:\b(?:[a-z][a-z0-9+.-]{1,20}://|mailto:|www\.)[^\s<>\"')]+)"     # scheme or www.
+    # Any ending with a path, but not "Mr.Smith/Ms.Lee": one case throughout.
+    rf"|(?<![@\w.-]){_HOST}[a-z]{{2,24}}{_REST}+"
+    rf"|(?<![@\w.-]){_HOST.replace('a-z', 'A-Z')}[A-Z]{{2,24}}{_REST}+"
+    rf"|(?<![@\w.-])(?i:{_HOST}(?:{_ENDINGS}))(?![\w-])(?:{_REST}*)?"        # bare host
     r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}[/:][^\s<>\"')]*"                    # 203.0.113.5/x
 )
 
@@ -85,10 +94,12 @@ _RULES: tuple[tuple[str, re.Pattern], ...] = tuple(
     )
 )
 
-# Characters that render as nothing. Ordinary newsletters are full of them
-# (preheader padding, soft hyphens), so their presence is not a finding.
-_ZERO_WIDTH_SPACE = "\u200b"
-_INVISIBLE = re.compile("[\u034f\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+# Blank letters and marks whose Unicode category does not say "invisible".
+_BLANKS = frozenset("\u034f\u115f\u1160\u3164\uffa0") | {
+    chr(c) for r in (range(0xFE00, 0xFE10), range(0xE0100, 0xE01F0)) for c in r
+}
+# Stands in for an invisible character that sat inside or between words.
+GAP = "\ue000"
 
 # Cyrillic and Greek letters that look like a Latin one.
 _LOOKALIKE = str.maketrans(
@@ -102,28 +113,32 @@ _BLOB_RE = re.compile(
 )
 
 
-def canonicalize(text: str) -> tuple[str, str]:
+def canonicalize(text: str, gap: str = "") -> tuple[str, str]:
     """(visible, smuggled). `visible` is NFKC text without characters that
     render as nothing. `smuggled` is ASCII hidden in Unicode tag characters,
-    which people cannot see but a model can read. Control characters and
-    zero-width spaces become spaces, never nothing: gluing two words together
-    would hide a name from the scrub that runs next."""
+    which people cannot see but a model can read.
+
+    An invisible character between two letters becomes `gap`. Neither choice is
+    right alone: joining "Sam|Grade" hides a name from the scrub, and splitting
+    "Ri|ley" hides another. Callers that care look at both.
+    """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     smuggled = "".join(chr(ord(c) - 0xE0000) for c in text if 0xE0020 <= ord(c) < 0xE007F)
-    out = []
-    for c in _INVISIBLE.sub("", text):
+
+    def visible_form(c: str) -> str:
         if c in "\n\t" or c.isascii() and c.isprintable():
-            out.append(c)
-            continue
+            return c
         cat = unicodedata.category(c)
-        if cat == "Cc" or c == _ZERO_WIDTH_SPACE:
-            out.append(" ")
-        elif cat in ("Zl", "Zp"):
-            out.append("\n")
-        elif cat not in ("Cf", "Co", "Cn"):
-            out.append(c)
-    # NFKC can itself produce a filler character, so strip once more.
-    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", "".join(out))), smuggled
+        if cat == "Cc":
+            return " "
+        if cat in ("Zl", "Zp"):
+            return "\n"
+        return GAP if c in _BLANKS or cat in ("Cf", "Co", "Cn") else c
+
+    out = unicodedata.normalize("NFKC", "".join(map(visible_form, text)))
+    out = "".join(GAP if c in _BLANKS else c for c in out)  # NFKC can make one
+    out = re.sub(rf"(?<=[^\W_]){GAP}+(?=[^\W_])", lambda _: gap or "", out)
+    return (out if gap == GAP else out.replace(GAP, "")), smuggled
 
 
 def strip_links(text: str) -> str:
@@ -162,10 +177,9 @@ def _encoded_blob(text: str) -> bool:
 def scan(text: str) -> list[str]:
     """Names of the rules this text trips, sorted. Names only: a finding never
     carries the sender's words, so it is safe to log and to show."""
-    visible, smuggled = canonicalize(text)
-    joined, _ = canonicalize(text.replace(_ZERO_WIDTH_SPACE, ""))
+    joined, smuggled = canonicalize(text)
     candidates = []
-    for version in {visible, joined}:
+    for version in {joined, canonicalize(text, gap=" ")[0]}:
         plain = _plain_letters(strip_links(version))
         # One long line too, so a phrase wrapped across lines still matches.
         candidates += [plain, re.sub(r"\s+", " ", plain)]
@@ -174,6 +188,6 @@ def scan(text: str) -> list[str]:
     found = {name for name, rx in _RULES if any(rx.search(c) for c in candidates)}
     if _mixes_lookalikes(joined):
         found.add("lookalike_letters")
-    if _encoded_blob(strip_links(visible)):
+    if _encoded_blob(strip_links(joined)):
         found.add("encoded_payload")
     return sorted(found)

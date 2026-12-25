@@ -15,7 +15,7 @@ the contest entry (tag `submission-2026-08-31`) and is not in the demo video.
 | Visible text | `house/mail_guard.py` | Separates what a reader sees from what the markup hides, for the common ways of hiding. Hidden text is not sent, and the fixed rules still check it. |
 | Fixed rules | `app/untrusted.py` | Known injection shapes: overriding instructions, chat-role markup, speaking to an AI, naming our actions or entities, asking for secrecy, lookalike letters, encoded blobs, and our own `[[TOKEN]]` syntax. |
 | Local model | `house/mail_guard.py` | Gemma, then Qwen, reads the exact text that would be sent and answers `clean` or `suspicious`. It can only make the result stricter. |
-| Cleaning | `house/mail_guard.py` | Web links become `[link]`. Double brackets are removed. |
+| Cleaning | `house/mail_guard.py` | Web links in the usual forms become `[link]`. Double brackets are removed. |
 | Read check | `app/tools.py` | The cloud reads only mail that carries the house's screening stamp, and reports how many it skipped. |
 | Facts check | `app/agent.py` | If the mail gatherer's own output trips a rule, the planner gets one fixed sentence instead. The planner, critic and reviser are not shown the raw mail. |
 | Policy | `config/policy.yaml` | An action with a web link in its title, message or reason is refused, at all three existing checks. |
@@ -37,6 +37,8 @@ never as quoted text.
 - It does not catch every injection. The rules know known shapes, and a small
   model can be talked round. What a missed one could achieve is limited by the
   action whitelist and by permission slips, which do not depend on this file.
+- A bare address with a rare ending and no path, like `home.it`, is not treated
+  as a link, because it is usually a missing space.
 - Text hidden in an unusual way can count as visible. It then goes through the
   rules and the model like any other text.
 - Calendar entries and media titles do not pass through it yet.

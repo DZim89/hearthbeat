@@ -27,8 +27,8 @@ def ingest_file(path: Path) -> None:
 
     # Raises when no local model gives a usable verdict: the file stays put and
     # is retried, exactly like an unusable PII pass.
-    known_tokens = scrub.load_map(config.TOKEN_MAP_PATH).tokens()
-    screened = mail_guard.screen(mail_guard.read_mail(msg), known_tokens)
+    tmap = scrub.load_map(config.TOKEN_MAP_PATH)
+    screened = mail_guard.screen(mail_guard.read_mail(msg), tmap)
     if screened.held:
         mail_guard.shelve(path, "held")
         events.emit(

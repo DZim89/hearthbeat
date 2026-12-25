@@ -43,6 +43,9 @@ def test_later_agents_do_not_see_the_raw_mail_event():
     policy_loop = {a.name: a for a in agent.make_policy_loop().sub_agents}
     for later in (agent.make_planner(), policy_loop["critic"], policy_loop["reviser"]):
         assert later.include_contents == "none", later.name
+        # They still check the plan against what was gathered (screened facts).
+        for key in ("{home_state}", "{calendar}", "{school_mail}", "{energy}"):
+            assert key in later.instruction, (later.name, key)
 
 
 def test_unscreened_mail_is_counted_but_not_returned(monkeypatch):

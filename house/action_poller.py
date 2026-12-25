@@ -235,6 +235,12 @@ def _tell_about_held_mail() -> None:
 
 
 def cycle() -> None:
+    # First, and on its own: it needs only local files and Home Assistant, so a
+    # cloud outage (which also stops briefings) must not stop it.
+    try:
+        _tell_about_held_mail()
+    except Exception as e:  # noqa: BLE001
+        print(f"[poller] held-mail notice failed: {e}")
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     for snap in db().collection(ACTIONS).where("status", "==", "approved").get():
         if _claim(snap.reference):
@@ -253,10 +259,6 @@ def cycle() -> None:
         _requeue_stale_claims()
     except Exception as e:  # noqa: BLE001
         print(f"[poller] stale-claim requeue failed: {e}")
-    try:
-        _tell_about_held_mail()
-    except Exception as e:  # noqa: BLE001
-        print(f"[poller] held-mail notice failed: {e}")
     if config.SIMULATED:
         _judge_auto_approve()
 
