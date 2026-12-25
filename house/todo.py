@@ -210,14 +210,23 @@ def _find_uids(rows: list[dict[str, Any]], tmap: scrub.TokenMap) -> list[dict[st
     return [r for r in rows if r["uid"]]
 
 
-def buttons(tmap: scrub.TokenMap, today: date) -> list[dict[str, str]]:
-    """A Done button for what is due soonest. A phone shows three at most."""
+def soon(tmap: scrub.TokenMap, today: date) -> list[dict[str, str]]:
+    """What is open and due today or tomorrow, soonest first."""
     near = [
         r for r, state in _with_state(_load())
         if state == "open" and r["uid"] and (due := _day(r["due"])) and today <= due <= today + timedelta(days=1)
     ]
     near.sort(key=lambda r: r["due"])
-    return [{"action": f"{DONE}{r['id']}", "title": f"Done: {_title(r, tmap)}"[:60]} for r in near[:3]]
+    return [{"id": r["id"], "due": r["due"], "title": _title(r, tmap)} for r in near]
+
+
+def as_buttons(near: list[dict[str, str]]) -> list[dict[str, str]]:
+    """A Done button for what is due soonest. A phone shows three at most."""
+    return [{"action": f"{DONE}{r['id']}", "title": f"Done: {r['title']}"[:60]} for r in near[:3]]
+
+
+def buttons(tmap: scrub.TokenMap, today: date) -> list[dict[str, str]]:
+    return as_buttons(soon(tmap, today))
 
 
 def for_cloud(today: date) -> dict[str, list[dict[str, str]]]:

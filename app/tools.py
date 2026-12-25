@@ -51,6 +51,19 @@ def earlier_to_dos() -> str:
     return json.dumps(to_do, ensure_ascii=False) if isinstance(to_do, dict) else "none"
 
 
+def looking_ahead(day: str) -> str:
+    """Weather, school days and what is running low, for the planner. Days that
+    are over are left out, and all of it if the house has not reported since yesterday."""
+    ahead = (db().document(HOME_DOC).get().to_dict() or {}).get("ahead")
+    if not isinstance(ahead, dict):
+        return "none"
+    days = [d for d in ahead.get("days", []) if str(d.get("date")) >= day]
+    yesterday = (datetime.fromisoformat(day) - timedelta(days=1)).date().isoformat()
+    if not days or str(ahead["days"][0]["date"]) < yesterday:      # the first day is when it was mirrored
+        return "none"
+    return json.dumps({**ahead, "days": days}, ensure_ascii=False)
+
+
 def read_school_mail() -> dict[str, Any]:
     """Read recent school emails (subjects and scrubbed bodies).
 

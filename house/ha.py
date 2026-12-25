@@ -57,6 +57,19 @@ def get_todo_items(entity_id: str) -> list[dict[str, Any]]:
     return r.json()["service_response"][entity_id]["items"]
 
 
+def get_forecast(entity_id: str, kind: str) -> list[dict[str, Any]]:
+    """kind: daily, twice_daily or hourly. Not every weather entity has all three."""
+    r = httpx.post(
+        f"{config.HA_URL}/api/services/weather/get_forecasts",
+        headers=_headers(),
+        params={"return_response": ""},
+        json={"entity_id": entity_id, "type": kind},
+        timeout=15,
+    )
+    r.raise_for_status()
+    return r.json()["service_response"][entity_id]["forecast"]
+
+
 def get_calendar_events(entity_id: str, start_iso: str, end_iso: str) -> list[dict[str, Any]]:
     r = httpx.get(
         f"{config.HA_URL}/api/calendars/{entity_id}",
