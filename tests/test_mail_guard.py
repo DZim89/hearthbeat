@@ -170,6 +170,27 @@ def _html(html, plain=None):
     return g.read_mail(BytesParser(policy=email_policy.default).parsebytes(msg.as_bytes()))
 
 
+@pytest.mark.parametrize("html", [
+    '<span style="display:block">Sam</span><span style="display:block">Grade 4</span>',
+    '<span class="row">Sam</span><span class="row">Grade 4</span>',
+    "x<b>Sam</b>Grade 4", "Ri<b>ley</b> has a trip", "x<i>Sa</i>m<b>Grade 4</b>",
+    "<b>Riley</b><b>Hartwell</b> has a trip",
+    '<span style="display: block">Riley</span><span style="display: block">Hartwell</span>',
+])
+def test_inline_tags_never_carry_a_name_out(html, monkeypatch):
+    monkeypatch.setattr(g, "model_verdict", lambda text: ("clean", "test"))
+    out = g.screen(_html(html), TMAP)
+    assert not out.held
+    assert not re.search("sam|riley|hartwell", out.body, re.IGNORECASE)
+    assert "[[P_KID" in out.body and untrusted.GAP not in out.body
+
+
+def test_inline_tags_do_not_change_ordinary_words(monkeypatch):
+    monkeypatch.setattr(g, "model_verdict", lambda text: ("clean", "test"))
+    mail = _html("<p><b>Mon</b>day: bring <i>water</i>, <a href='x'>hats</a>.</p><p>Thanks</p>")
+    assert g.screen(mail, TMAP).body == "Monday: bring water, hats.\nThanks"
+
+
 @pytest.mark.parametrize("wrap", [
     '<div style="display:none">{}</div>', '<span style="font-size:0px">{}</span>',
     "<p hidden>{}</p>", "<!-- {} -->", '<img src="x" alt="{}">',
@@ -202,7 +223,7 @@ def test_table_cells_do_not_glue_a_name_to_its_neighbour(clean_model):
 
 @pytest.mark.parametrize("sep", ["\r", "\x0b", "\x00", "\u2028"])
 def test_removed_characters_do_not_glue_words(sep, clean_model):
-    assert g.screen(g.Mail("s", f"Sam{sep}Grade"), TMAP).body.split() == ["Sam", "Grade"]
+    assert g.screen(g.Mail("s", f"Sam{sep}Grade"), TMAP).body.split() == ["[[P_KID4]]", "Grade"]
 
 
 @pytest.mark.parametrize("html,expected", [

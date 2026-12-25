@@ -91,10 +91,12 @@ _HIDING = re.compile(
     r"|(?:^|;)(?:height|width):0(?![.\d])|(?:^|;)font:0(?![.\d])|font-size:[01]?(?:\.\d+)?px"
     r"|(?:left|top|right|text-indent|margin-left):-\d{3,}|scale\(0\)|clip:rect\(0"
 )
+_BLOCK_STYLE = re.compile(r"display\s*:\s*(?:block|table|flex|grid|list-item)", re.IGNORECASE)
 _CSS_RULE = re.compile(r"([^{}]{1,300})\{([^{}]{0,2000})\}")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
-# Every other tag separates words. Without that, a table row would glue a
-# child's name to the next cell and the name scrub would miss it.
+# Every other tag separates words. An inline tag may or may not ("<b>Ri</b>ley",
+# but also two spans styled as blocks), so it leaves a GAP, and _outgoing looks
+# for family names both ways. Glued to its neighbour, a name escapes the scrub.
 _INLINE = {
     "a", "abbr", "b", "big", "code", "del", "em", "font", "i", "ins", "label",
     "mark", "s", "small", "span", "strike", "strong", "sub", "sup", "u", "wbr",
@@ -165,14 +167,15 @@ class _HtmlText(HTMLParser):
                 self._close(i)
                 break
 
-    def _separate(self, tag: str) -> None:
-        if tag not in _INLINE and not self._hiding:
-            self.visible.append(" " if tag in _CELL else "\n")
+    def _separate(self, tag: str, block: bool = False) -> None:
+        if not self._hiding:
+            inline = untrusted.GAP if tag in _INLINE and not block else "\n"
+            self.visible.append(" " if tag in _CELL else inline)
 
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
         self._close_implied(tag)
-        self._separate(tag)
+        self._separate(tag, block=bool(_BLOCK_STYLE.search(a.get("style", ""))))
         if a.get("alt"):
             self.hidden.append(a["alt"] + "\n")
         if tag in _VOID:
@@ -216,7 +219,10 @@ def html_to_text(html: str) -> tuple[str, str, bool]:
     p = _HtmlText(_hidden_selectors(html))
     p.feed(html)
     p.close()
-    visible = re.sub(r"[^\S\n]+", " ", "".join(p.visible))
+    # A marker matters only between two letters; elsewhere it is just an edge.
+    visible = re.sub(f"{untrusted.GAP}+", untrusted.GAP, "".join(p.visible))
+    visible = re.sub(rf"(?<![^\W_]){untrusted.GAP}|{untrusted.GAP}(?![^\W_])", "", visible)
+    visible = re.sub(r"[^\S\n]+", " ", visible)
     return re.sub(r" ?\n[ \n]*", "\n", visible).strip(), "".join(p.hidden), p.too_deep
 
 
@@ -233,7 +239,8 @@ def read_mail(msg) -> Mail:
     HTML part. Whatever is not sent is still screened by the rules."""
     plain, html = _part(msg, "plain"), _part(msg, "html")
     visible, hidden, too_deep = html_to_text(html) if html else ("", "", False)
-    use_html = len(visible) > 2 * len(plain.strip()) + 100 or not plain.strip()
+    fuller = len(visible.replace(untrusted.GAP, "")) > 2 * len(plain.strip()) + 100
+    use_html = fuller or not plain.strip()
     body, other = (visible, plain) if use_html else (plain, visible)
     return Mail(
         subject=str(msg.get("subject", ""))[:MAX_BODY],
@@ -292,15 +299,13 @@ def _forged_token(text: str, known_tokens: frozenset[str]) -> bool:
 
 def _outgoing(text: str, tmap: scrub.TokenMap, limit: int) -> str:
     """The text that may leave: no links, no token syntax, no invisible
-    characters. Where an invisible character touched a word, the family names
-    are replaced once BEFORE it is removed ("Sam|Grade"); deep_scrub then
-    catches the names that removing it puts back together ("Ri|ley")."""
+    characters. Where an invisible character or an inline tag touched a word,
+    family names are replaced BEFORE the marker goes, whether it separated two
+    words ("Sam|Grade") or split one ("Ri|ley"). deep_scrub then runs again."""
     text, _ = untrusted.canonicalize(text, gap=untrusted.GAP)
     text = untrusted.strip_links(re.sub(r"\]{2,}", ")", re.sub(r"\[{2,}", "(", text)))
-    if untrusted.GAP in text:
-        text, _ = scrub.apply_map(text, tmap)
-        text = text.replace(untrusted.GAP, "")
-    return text.strip()[:limit]
+    text, _ = scrub.apply_map(text, tmap, gap=untrusted.GAP)
+    return text.replace(untrusted.GAP, "").strip()[:limit]
 
 
 def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
