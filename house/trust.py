@@ -18,6 +18,7 @@ from typing import Any
 from app import untrusted
 from app.policy import Policy
 from house import briefings, config, scrub
+from house.lock import locked
 
 # What the lead's phone sends back. docs/ha_automation.yaml forwards HEARTH_*.
 YES = "HEARTH_TRUST_"
@@ -40,16 +41,8 @@ def _load() -> dict[str, dict[str, Any]]:
 @contextmanager
 def _locked() -> Iterator[None]:
     """One reader and writer at a time, also across processes. Without it, a late
-    save could bring back trust that was just ended. Closing the file unlocks it."""
-    config.TRUST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(config.TRUST_PATH.with_suffix(".lock"), "a+b") as f:
-        try:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX)
-        except ImportError:                         # Windows
-            import msvcrt
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+    save could bring back trust that was just ended."""
+    with locked(config.TRUST_PATH.with_suffix(".lock")):
         yield
 
 

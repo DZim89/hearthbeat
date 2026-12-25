@@ -46,6 +46,8 @@ memory, so restarting it while the house program is off loses them.
 
 - Nobody reads a trusted message before it goes. The checks above are word lists
   and rules, so a wrong but harmless-looking message can go out, at most one a day.
+- Run the house program on one machine. Two on the same machine take turns. Two
+  machines would each keep their own trust and could clear each other's taps.
 - Decisions made in the web console do not count, up or down. The house only
   counts taps it saw itself.
 - A compromised cloud could still forge an ordinary approval, as before. It could

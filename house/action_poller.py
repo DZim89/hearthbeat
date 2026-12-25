@@ -24,6 +24,7 @@ from google.cloud import firestore
 from app.policy import load_policy
 from app.stores import ACTIONS, SLIPS, db
 from house import briefings, config, events, ha, mail_guard, scrub, trust
+from house.lock import locked
 
 APPROVE_PREFIX = "HEARTH_APPROVE_"
 DENY_PREFIX = "HEARTH_DENY_"
@@ -326,6 +327,13 @@ def _tell_about_held_mail() -> None:
 
 
 def cycle() -> None:
+    """One round. A second poller on this machine waits its turn, so it can
+    neither count a tap twice nor clear one that it has not read."""
+    with locked(config.POLLER_LOCK):
+        _cycle()
+
+
+def _cycle() -> None:
     # First, and on its own: it needs only local files and Home Assistant, so a
     # cloud outage (which also stops briefings) must not stop it.
     try:
