@@ -266,7 +266,8 @@ def _answer_about_trust(tap: str) -> None:
 
 
 def _check_approval_helper() -> bool:
-    """Act on taps. False if the helper is not there to be read."""
+    """Act on taps, and clear any that mean nothing here, because the next one
+    waits behind it. True only if the helper works and is empty."""
     # Drain up to 3 taps per cycle — the helper is a single slot, so clear and
     # re-read in case two notifications were answered inside one poll window.
     for _ in range(3):
@@ -280,8 +281,8 @@ def _check_approval_helper() -> bool:
             _decide(value.removeprefix(DENY_PREFIX), False, "ha_mobile")
         elif value.startswith((trust.YES, trust.NO, trust.STOP)):
             _answer_about_trust(value)
-        else:
-            return True
+        elif not value.startswith("HEARTH_"):
+            return value in ("", "unknown")     # empty and working, unlike "unavailable"
         ha.call_service(
             "input_text", "set_value", {"entity_id": config.APPROVAL_HELPER, "value": ""}
         )

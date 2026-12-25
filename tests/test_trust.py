@@ -219,11 +219,17 @@ def test_a_stop_before_the_send_always_wins(house, cycles):
     assert not house.titled("sent to")
 
 
-@pytest.mark.parametrize("read", [lambda e: None, lambda e: 1 / 0])
+@pytest.mark.parametrize("read", [lambda e: None, lambda e: 1 / 0, lambda e: {"state": "unavailable"}, lambda e: {}])
 def test_nothing_goes_out_while_a_stop_could_not_be_heard(house, monkeypatch, read):
     house.trusted()
     monkeypatch.setattr(poller.ha, "get_state", read)
     assert house.status(house.message()) == "awaiting_approval" and house.titled("permission slip")
+
+
+def test_a_tap_nobody_knows_does_not_block_the_stop_behind_it(house):
+    house.trusted()
+    house.taps += ["HEARTH_OLD_button", f"{trust.STOP}{trust._id(KIND)}"]
+    assert house.status(house.message()) == "awaiting_approval" and house.taps == []
 
 
 def test_it_runs_out_and_can_be_earned_again(house):
