@@ -2,6 +2,7 @@
 Home Assistant over its real REST surface."""
 
 import json
+import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -11,7 +12,8 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from app import tools
+from app import runcontrol, tools
+from app.agent import GATHERED_FACTS
 from app.policy import load_policy
 from house import action_poller as poller
 from house import ahead, config, ha, ha_sim, scrub, snapshot_mirror, todo
@@ -202,6 +204,13 @@ def test_a_calendar_that_contradicts_itself_is_quoted(home, since):
         '• On the school calendar tomorrow (Maplewood): "No School - Presidents\' Day", "Snow Make-Up Day - School In Session".')
 
 
+@pytest.mark.parametrize("since", [0, 3])
+def test_two_known_entries_that_disagree_are_quoted(home, since):
+    tomorrow = WED + timedelta(days=1)
+    home.school += [_day("Winter Break", tomorrow - timedelta(days=since), tomorrow), _day("Early Release", tomorrow)]
+    assert home.tonight() == '• On the school calendar tomorrow (Maplewood): "Winter Break", "Early Release".'
+
+
 def test_two_different_days_off_in_a_row_are_both_told(home):
     fri = WED + timedelta(days=2)
     home.school += [_day("No School - Teacher Work Day", fri), _day("Presidents' Day - No School", fri + timedelta(days=3))]
@@ -353,9 +362,17 @@ def test_a_long_list_is_spread_over_evenings(home):
     home.write()
     home.states |= {f"counter.p{n}": {"state": "0"} for n in range(7)}
     first = home.tonight()
-    assert all(n in first for n in names[:5]) and first.endswith(" and 2 more.") and len(first) <= 202
+    assert all(n in first for n in names[:4]) and first.endswith(" and 3 more.")
     home.at(WED + timedelta(days=1))
-    assert home.tonight() == f"• Running low: {names[5]} and {names[6]}."
+    assert home.tonight() == f"• Running low: {names[4]}, {names[5]} and {names[6]}."
+
+
+def test_sources_that_do_not_fit_are_counted(home):
+    home.cfg["pantry"] = {f"counter.p{n}": {"name": f"thing {n} " + "with a long name " * 5, "below": 1} for n in range(9)}
+    home.write()
+    home.forecast.clear()
+    text = home.tonight()
+    assert text.startswith("• I couldn't read the weather, thing 0") and text.endswith("… and 6 more tonight.")
 
 
 @pytest.mark.parametrize("where, out", [("home", False), ("not_home", True), ("Work", True), ("unavailable", False)])
@@ -414,9 +431,17 @@ def test_quiet_hours_that_begin_while_reading_are_kept(home):
 
 
 def test_a_slow_house_does_not_hold_up_the_taps(home):
-    clock = iter(range(0, 1000, 20))
+    clock = iter(range(0, 1000, 15))
     home.patch.setattr(ahead, "monotonic", lambda: next(clock))
     assert home.tonight() == "• I couldn't read the school calendar for Maplewood, milk and lunch bread tonight."
+
+
+def test_the_time_limit_also_counts_inside_a_source(home):
+    clock = iter([0, 1, 1, 1, 40, 40, 40])          # start, weather twice, then the calendar's second request is late
+    home.patch.setattr(ahead, "monotonic", lambda: next(clock))
+    home.patch.setattr(ha, "get_calendar_events", MagicMock(side_effect=AssertionError))
+    assert home.tonight().startswith("• I couldn't read the school calendar for Maplewood, milk")
+    ha.get_calendar_events.assert_not_called()
 
 
 @pytest.mark.parametrize("rule, said", [
@@ -548,8 +573,24 @@ def test_which_school_it_is_stays_in_the_house(home, monkeypatch):
     monkeypatch.setattr("house.privacy_gateway.deep_scrub", lambda s: MagicMock(text=s))
     entities = lambda: set(snapshot_mirror.build_snapshot()["entities"])  # noqa: E731
     assert CAL not in entities() and "calendar.hearthbeat_family" in entities()
-    home.path.write_text("school_calendars: [calendar.school_district]\n")
-    assert not [e for e in entities() if e.startswith("calendar.")]         # cannot tell which, so none
+    for unclear in ("school_calendars: [calendar.school_district]\n", "school_calendars: []\n", "[]\n", "false\n",
+                    "school_calendars:\n  calendar.school_district: a\nschool_calendars:\n  calendar.b: b\n", "a: [\n"):
+        home.path.write_text(unclear)
+        assert [e for e in entities() if e.startswith("calendar.")] == ["calendar.hearthbeat_family"], unclear
+
+
+def test_a_calendar_that_is_both_is_treated_as_the_school_s(home, monkeypatch):
+    monkeypatch.setattr(config, "TOKEN_MAP_PATH", ROOT / "fixtures" / "token_map.fixture.json")
+    monkeypatch.setattr("house.privacy_gateway.deep_scrub", lambda s: MagicMock(text=s))
+    assert snapshot_mirror.build_snapshot()["calendar"]
+    home.cfg["school_calendars"][config.CALENDAR_ENTITY] = "both"
+    home.write()
+    assert snapshot_mirror.build_snapshot()["calendar"] == []
+
+
+def test_an_empty_section_is_not_a_mistake(home):
+    home.path.write_text("school_calendars:\npantry:\ntonight_at: '19:00'\n")
+    assert home.tonight() == "nothing_to_say"
 
 
 @pytest.mark.parametrize("title, passed_on", [
@@ -597,3 +638,8 @@ def test_the_planner_never_hears_of_days_that_are_over(monkeypatch):
     assert tools.looking_ahead("2027-03-05") == "none"              # not told anything since the 3rd
     doc.document.return_value.get.return_value.to_dict.return_value = None
     assert tools.looking_ahead("2027-03-04") == "none"
+
+
+def test_a_resumed_run_keeps_the_facts_its_plan_was_made_from():
+    facts = set(re.findall(r"{(\w+)}", GATHERED_FACTS)) - {"run_date"}
+    assert facts <= set(runcontrol.STAGE_STATE_KEYS["gathered"])

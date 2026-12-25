@@ -24,8 +24,8 @@ from app import untrusted
 from app.policy import Policy
 from house import config, events, ha, scrub, todo
 
-MAX_LINE = 200
-MAX_LOW = 5                             # names that surely fit on one line
+MAX_LINE = 220
+MAX_LOW = 4                             # names that surely fit on one line
 TIME_TO_READ_S = 30                     # taps wait behind this, so a slow Home Assistant does not get longer
 DAYS_FOR_CLOUD = 4                      # today and three more, so that Friday knows about Monday
 SAY_AGAIN = timedelta(days=7)           # when something is still low after it was mentioned
@@ -89,11 +89,24 @@ class Ahead:
     unread: list[str] = field(default_factory=list)                     # other sources, in words for the lead
 
 
+class _NoRepeats(yaml.SafeLoader):
+    """YAML keeps the last of two entries with one name and drops the first in
+    silence. Here that could be the line that keeps a school's name at home."""
+
+    def construct_mapping(self, node, deep=False):
+        names = [self.construct_object(key, deep=True) for key, _ in node.value]
+        if len(set(names)) != len(names):
+            raise ValueError(f"the ahead file has the same name twice near line {node.start_mark.line + 1}")
+        return super().construct_mapping(node, deep)
+
+
 def load_config() -> dict[str, Any]:
     """Empty when the house has no such file."""
     if not config.AHEAD_PATH.exists():
         return {}
-    data = yaml.safe_load(config.AHEAD_PATH.read_text(encoding="utf-8")) or {}
+    data = yaml.load(config.AHEAD_PATH.read_text(encoding="utf-8"), Loader=_NoRepeats)  # noqa: S506   (a SafeLoader)
+    if data is None:
+        return {}
     if not isinstance(data, dict):
         raise ValueError("ahead file has the wrong shape")
     return data
@@ -101,11 +114,12 @@ def load_config() -> dict[str, Any]:
 
 def stays_home(entity_ids: list[str]) -> set[str]:
     """School calendars are not mirrored, because their names say which school it
-    is. If the file cannot be read, that goes for every calendar."""
+    is. If the file cannot be read, that goes for every calendar but the family's,
+    which has a setting of its own that says to share it."""
     try:
         return set(_named(load_config(), "school_calendars"))
     except Exception:  # noqa: BLE001
-        return {e for e in entity_ids if e.startswith("calendar.")}
+        return {e for e in entity_ids if e.startswith("calendar.") and e != config.CALENDAR_ENTITY}
 
 
 def kind_of(title: str) -> str:
@@ -130,7 +144,7 @@ def _forecast_day(stamp: str, kind: str, tz) -> date:
     return (_local(stamp, tz) + timedelta(hours=6)).date()
 
 
-def _weather(cfg: dict[str, Any], tz) -> tuple[str, dict[date, dict[str, Any]]]:
+def _weather(cfg: dict[str, Any], tz, in_time) -> tuple[str, dict[date, dict[str, Any]]]:
     """One line per day, from a daily, twice daily or hourly forecast."""
     entity, kind = str(cfg["weather"]), str(cfg.get("forecast") or "daily")
     state = ha.get_state(entity)
@@ -138,6 +152,7 @@ def _weather(cfg: dict[str, Any], tz) -> tuple[str, dict[date, dict[str, Any]]]:
     if unit not in ("F", "C"):
         raise ValueError("no temperature unit")
     days: dict[date, dict[str, list]] = {}
+    in_time()
     for row in ha.get_forecast(entity, kind) or []:
         day = days.setdefault(_forecast_day(row["datetime"], kind, tz), {"sky": [], "temps": [], "rain": []})
         if row.get("condition") in _CONDITIONS:
@@ -182,16 +197,17 @@ def _is_low(entity: str, rule: dict[str, Any]) -> bool:
     return float(state) < float(rule["below"])
 
 
-def _calendar(entity: str, now: datetime) -> list[Entry]:
+def _calendar(entity: str, now: datetime, in_time) -> list[Entry]:
     if (ha.get_state(entity) or {}).get("state", "unavailable") == "unavailable":
         raise ValueError("no such calendar")
     start = datetime.combine(now.date() - timedelta(days=4), time(), now.tzinfo)
+    in_time()
     found = ha.get_calendar_events(entity, start.isoformat(), (start + timedelta(days=11)).isoformat())
     return [_entry(e, now.tzinfo) for e in found]
 
 
 def _named(cfg: dict[str, Any], key: str) -> dict[str, Any]:
-    value = cfg.get(key) or {}
+    value = {} if cfg.get(key) is None else cfg[key]
     if not isinstance(value, dict):
         raise ValueError(f"{key} in the ahead file must be a list of 'entity: ...' lines without dashes")
     return value
@@ -202,10 +218,13 @@ def read(cfg: dict[str, Any], now: datetime) -> Ahead:
     If Home Assistant cannot be reached at all, that is raised instead."""
     out, stop_at = Ahead(), monotonic() + TIME_TO_READ_S
 
+    def in_time() -> None:              # asked before each request, which has a time limit of its own
+        if monotonic() > stop_at:
+            raise TimeoutError
+
     def attempt(what: str, get) -> Any:
         try:
-            if monotonic() > stop_at:
-                raise TimeoutError
+            in_time()
             return get()
         except (httpx.ConnectError, httpx.ConnectTimeout):
             raise
@@ -214,12 +233,12 @@ def read(cfg: dict[str, Any], now: datetime) -> Ahead:
             return None
 
     if cfg.get("weather"):
-        if got := attempt("weather", lambda: _weather(cfg, now.tzinfo)):
+        if got := attempt("weather", lambda: _weather(cfg, now.tzinfo, in_time)):
             out.unit, out.weather = got
         else:
             out.unread.append("the weather")
     for entity, label in _named(cfg, "school_calendars").items():
-        entries = attempt("a school calendar", lambda e=entity: _calendar(e, now))
+        entries = attempt("a school calendar", lambda e=entity: _calendar(e, now, in_time))
         if entries is None:
             out.unread.append(f"the school calendar{f' for {label}' if label else ''}")
         else:
@@ -284,19 +303,19 @@ def _school_lines(label: str | None, entries: list[Entry], today: date) -> list[
     school_day_before = today if today.weekday() < 5 else today - timedelta(days=today.weekday() - 4)
     there = [e for e in entries if e.first <= tomorrow <= e.last]
     before = [e for e in entries if e.kind == "no_school" and e.first <= school_day_before <= e.last]
-    off = [e for e in there if e.kind == "no_school"]
     other = [e for e in there if e.kind == "other"]
     quoted = [e for e in there if e.kind == "reason" and e.first == tomorrow]
-    news: list[Entry] = []
-    if tomorrow.weekday() < 5:                      # each day off, but not each day of a long break
-        news = [e for e in off if e.title not in {b.title for b in before}] if off else [e for e in there if e.kind in _SAYS]
-    if other:                                       # it may say otherwise, so let the lead judge
+    known = [e for e in there if e.kind in _SAYS] if tomorrow.weekday() < 5 else []
+    at_odds = len({e.kind for e in known}) > 1
+    # Each day off, but not each day of a long break.
+    news = known if at_odds else [e for e in known if e.title not in {b.title for b in before}]
+    if other or at_odds:                            # it may say otherwise, so let the lead judge
         quoted = news + [e for e in other if news or e.first == tomorrow] + quoted
     else:
         lines += [f"{_SAYS[e.kind]}{where}. The calendar says \"{e.title}\"." for e in news]
         over = [e for e in before if e.first < e.last]
         restart_is_later = any(e.first > tomorrow and _RESUMES.search(e.title) for e in entries)
-        if over and tomorrow.weekday() < 5 and not (off or quoted or restart_is_later):
+        if over and tomorrow.weekday() < 5 and not (quoted or restart_is_later or any(e.kind == "no_school" for e in known)):
             lines.append(f"\"{over[0].title}\" is over on the calendar, so school should be on again tomorrow{where}.")
     titles = [f'"{e.title}"' for e in quoted if e.title]
     if titles:
@@ -307,7 +326,10 @@ def _school_lines(label: str | None, entries: list[Entry], today: date) -> list[
     return lines
 
 
-def _list(names: list[str]) -> str:
+def _list(names: list[str], most: int = 4) -> str:
+    """At most so many names, each cut to size, and a count of the rest."""
+    more = [f"{len(names) - most} more"] if len(names) > most else []
+    names = [textwrap.shorten(n, 40, placeholder="…") for n in names[:most]] + more
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
@@ -364,10 +386,9 @@ def _message(cfg: dict[str, Any], seen: Ahead, state: dict[str, Any], tmap: scru
             unread.append("the to-do list")
     told = {k: v for k, v in state["told"].items() if k in seen.low or k in seen.unsure}
     fresh = [k for k in seen.low if k not in told or today - date.fromisoformat(told[k]) >= SAY_AGAIN]
-    fresh, waiting = fresh[:MAX_LOW], fresh[MAX_LOW:]       # the rest is told on the next evening
     if fresh:
-        names = [textwrap.shorten(seen.low[k], 30, placeholder="…") for k in fresh]
-        lines.append(f"Running low: {_list([*names, f'{len(waiting)} more'] if waiting else names)}.")
+        lines.append(f"Running low: {_list([seen.low[k] for k in fresh], MAX_LOW)}.")
+        fresh = fresh[:MAX_LOW]                             # the rest is told on the next evening
         try:
             where = str((ha.get_state(str(cfg["lead"])) or {}).get("state")) if cfg.get("lead") else "home"
         except httpx.HTTPError:

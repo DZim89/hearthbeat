@@ -72,10 +72,12 @@ def build_snapshot() -> dict[str, Any]:
             "end": str((ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date", "")),
             "description": _free_text((ev.get("description") or "")[:200]),
         }
-        for ev in ha.get_calendar_events(
+        for ev in ([] if config.CALENDAR_ENTITY in private else ha.get_calendar_events(
             config.CALENDAR_ENTITY, now.isoformat(), (now + timedelta(hours=48)).isoformat()
-        )
+        ))
     ]
+    if config.CALENDAR_ENTITY in private:
+        print("[mirror] the family calendar is also listed as a school calendar, so its events stay in the house")
 
     snapshot = {
         "entities": entities,

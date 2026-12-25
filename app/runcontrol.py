@@ -32,7 +32,7 @@ from app.tools import earlier_to_dos, looking_ahead
 HEARTBEAT_STALE_SECONDS = int(os.environ.get("HEARTBEAT_STALE_SECONDS", "600"))
 
 STAGE_STATE_KEYS = {
-    "gathered": ["home_state", "calendar", "school_mail", "energy"],
+    "gathered": ["home_state", "calendar", "school_mail", "energy", "to_do", "ahead"],
     "planned": ["day_plan"],
     "reviewed": ["day_plan", "critique", "plan_hash", "policy_findings", "policy_approved"],
     "dispatched": ["dispatched"],
