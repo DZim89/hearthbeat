@@ -23,13 +23,13 @@ HOSTNAME = socket.gethostname()
 
 
 def is_yes(value: str | None) -> bool:
-    """Anything that is not clearly a no counts, so a typo does not start sending."""
+    """Anything that is not clearly a no counts, so "ture" does not start sending."""
     return (value or "").strip().lower() not in ("", "0", "false", "no", "off")
 
 
 # On: read Home Assistant, but write to SAVED_DIR what would have been sent (docs/SAVE_ONLY.md).
 SAVE_ONLY = is_yes(os.environ.get("SAVE_ONLY"))
-SAVED_DIR = Path(os.environ.get("SAVED_DIR", REPO_ROOT / "data" / "saved"))
+SAVED_DIR = Path(os.environ.get("SAVED_DIR") or REPO_ROOT / "data" / "saved")
 
 
 def _from_vault(key: str) -> str:

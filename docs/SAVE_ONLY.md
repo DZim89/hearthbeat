@@ -14,9 +14,12 @@ through the same [privacy steps](MAIL_BOUNDARY.md), and writes three files to `d
 
 | File | What is in it |
 |---|---|
-| `snapshot-….json` | what the cloud would get, with names replaced |
+| `snapshot-….json` | what the cloud would get, with the names on your token map replaced |
 | `messages-….jsonl` | the evening message as your phone would show it |
 | `requests-….txt` | every request it made to Home Assistant |
+
+Read the snapshot first. Calendar titles and what is playing also go through the local model, but the names
+of devices and entities do not. A name that is not on your token map can still be in there.
 
 It does not open the cloud database or the cloud log, and it leaves no note that somebody was told
 something. `data/` is gitignored. The messages hold real names, so only your user can read the files
@@ -24,13 +27,12 @@ something. `data/` is gitignored. The messages hold real names, so only your use
 
 ## What it asks Home Assistant
 
-- `GET /api/states`: the state of everything. Only media players, people, calendars, energy and what the
-  token map names is kept. The rest is dropped in memory.
+- `GET /api/states`: the state of everything. Only media players, people, calendars, energy, the approval helper
+  and what the token map names is kept. The rest is dropped in memory.
 - The family calendar for two days.
 - If there is an [ahead file](LOOKING_AHEAD.md): the weather, the school calendars for eleven days, the pantry
   items and whether the lead is home.
 - The [to-do list](DONE_AND_UNDO.md), if `TODO_ENTITY` is set.
-- Whether the Hearthbeat calendar and the approval helper exist.
 
 Titles from the calendar and from what is playing go to the local model, which is part of the house.
 
@@ -41,12 +43,13 @@ Titles from the calendar and from what is playing go to the local model, which i
   and a weather forecast. It refuses anything else.
 - `call_service`, which every message and every change goes through, writes to the file before it gets that far. If
   the file cannot be written, the message is not sent either.
-- Any value that is not clearly a no turns the switch on, so a typo does not start sending.
+- `SAVE_ONLY=` followed by anything that is not clearly a no turns the switch on. A misspelt name, or `:` for `=`,
+  does not, so the poller says when it starts whether messages are saved or sent. `house.look` does not depend on it.
 - The poller does not run in a real house while the switch is on. It would tell the cloud that a message is done
   when nobody got it.
-- `tests/test_save_only.py` takes every kind of step that sends something and runs it twice against the simulated
-  Home Assistant: with the switch off they all arrive, with it on none does. Another test fails if any other file in
-  `house/` starts to use the network.
+- `tests/test_save_only.py` runs one of every kind of step that sends something, twice, against the simulated Home
+  Assistant. With the switch off each one arrives. With it on none does, and the file holds the same messages in the
+  same order. Another test fails if a new file in `house/` imports something that can open a connection.
 
 The switch is about Home Assistant. `house.snapshot_mirror` and `house.email_ingest`, when started by themselves, still
 write to the cloud, because that is all they do.

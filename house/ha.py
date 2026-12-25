@@ -35,16 +35,20 @@ def _request(method: str, path: str, timeout: int, **kwargs: Any) -> httpx.Respo
     return send(f"{config.HA_URL}/api/{path}", headers=headers, timeout=timeout, **kwargs)
 
 
+def save_to_file(name: str, text: str) -> None:
+    """Adds to a file in SAVED_DIR. It has real names in it, so only this user may read it."""
+    config.SAVED_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    with os.fdopen(os.open(config.SAVED_DIR / name, flags, 0o600), "a", encoding="utf-8") as f:
+        f.write(text + "\n")
+
+
 def _save(call: str, data: dict[str, Any]) -> None:
     """Raises if it cannot write, and then the message is neither sent nor saved."""
     now = datetime.now().astimezone()
-    config.SAVED_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = config.SAVED_DIR / f"messages-{now.date()}.jsonl"
-    # The file has real names in it, so only this user may read it.
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
-        f.write(json.dumps({"at": now.isoformat(timespec="seconds"), "call": call, "data": data},
-                           ensure_ascii=False) + "\n")
-    print(f"[ha] saved, not sent: {call}")
+    save_to_file(f"messages-{now.date()}.jsonl", json.dumps(
+        {"at": now.isoformat(timespec="seconds"), "call": call, "data": data}, ensure_ascii=False))
+    print(f"[ha] saved, not sent: {call.partition('.')[0]}")       # the rest can be the name of a phone
 
 
 def get_states() -> list[dict[str, Any]]:

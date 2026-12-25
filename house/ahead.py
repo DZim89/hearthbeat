@@ -408,8 +408,10 @@ def _notification(lines: list[str], buttons: list[dict[str, str]]) -> dict[str, 
 
 def preview(policy: Policy, tmap: scrub.TokenMap) -> dict[str, Any] | None:
     """Tonight's message as it stands now, at any hour and as if nothing had been
-    told before. Changes nothing. None if there is nothing to say."""
+    told before. Changes nothing. None if there is nothing to say or it is off."""
     now, cfg = datetime.now(policy.tz), load_config()
+    if _evening(cfg, policy, now.date()) is None:
+        return None
     lines, buttons = _message(cfg, read(cfg, now), {"told": {}, "extremes": {}}, tmap, now.date())
     return _notification(lines, buttons) if lines else None
 

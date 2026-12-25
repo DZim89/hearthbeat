@@ -4,6 +4,8 @@ against the simulated Home Assistant over its real REST surface."""
 import ast
 import json
 import os
+import subprocess
+import sys
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -42,14 +44,18 @@ class Wire:
     """Everything that really goes out to Home Assistant."""
 
     def __init__(self, monkeypatch):
-        client, self.sent = TestClient(ha_sim.app), []
+        client, self.sent, self.answer = TestClient(ha_sim.app), [], None
 
         def through(method):
             def call(url, **kw):
                 assert url.startswith(config.HA_URL + "/api/")
                 path = url.removeprefix(config.HA_URL + "/api/")
                 self.sent.append((method, path))
-                kw.pop("headers"), kw.pop("timeout")
+                assert kw.pop("headers")["Authorization"] == f"Bearer {config.HA_TOKEN}" and kw.pop("timeout")
+                if self.answer:
+                    return httpx.Response(self.answer, request=httpx.Request(method, url))
+                if path.startswith("calendars/") and path.partition("/")[2] not in ha_sim.STATES:
+                    return httpx.Response(400, request=httpx.Request(method, url))      # as the real one
                 return client.request(method, "/api/" + path, **kw)
             return call
 
@@ -78,6 +84,7 @@ def wire(monkeypatch, tmp_path):
         ("TRUST_PATH", tmp_path / "trust.json"), ("PREVIEW_DIR", tmp_path / "previews"),
         ("SAVED_DIR", tmp_path / "saved"), ("WATCH_DIR", tmp_path / "inbox"),
         ("TODO_ENTITY", "todo.hearthbeat"), ("SAVE_ONLY", True),
+        ("HA_URL", "http://home.example"), ("HA_TOKEN", "test"),
     ):
         monkeypatch.setattr(config, name, value)
     monkeypatch.setattr(poller, "db", MagicMock())
@@ -102,6 +109,7 @@ def _everything_that_sends(monkeypatch):
     noon.now.side_effect = lambda tz=None: datetime(2027, 3, 3, 19, 5, tzinfo=tz or POLICY.tz)
     for module in (poller, ahead, briefings):
         monkeypatch.setattr(module, "datetime", noon)
+    monkeypatch.setattr(mail_guard, "held_notice", lambda older_than_s=0: ("One email was held.", []))
     today = date(2027, 3, 3)
     item = {"about": ["[[P_KID1]]"], "topic": "school", "text": "Your slip is due.", "to_do": True, "due": "2027-03-04"}
     for doc in (
@@ -124,7 +132,6 @@ def _everything_that_sends(monkeypatch):
     poller._count_towards_trust({}, True)
     ha_sim.STATES[config.APPROVAL_HELPER]["state"] = "HEARTH_SOMETHING_OLD"
     poller._check_approval_helper()
-    monkeypatch.setattr(mail_guard, "held_notice", lambda older_than_s=0: ("One email was held.", []))
     poller._tell_about_held_mail()
     todo.add_new([item], TMAP, today)
     todo._save([{"id": "a", "list": "todo.hearthbeat", "who": "[[P_KID1]]", "text": "Slip", "uid": "sim-1",
@@ -147,13 +154,20 @@ def test_nothing_changes_at_home(wire, monkeypatch, tmp_path):
 def test_the_same_steps_do_send_when_it_is_off(wire, monkeypatch, tmp_path):
     """So that the test above cannot pass because nothing was tried."""
     _everything_that_sends(monkeypatch)
-    saved = {s["call"] for s in _saved(tmp_path)}
+    saved = [(s["call"], s["data"]) for s in _saved(tmp_path)]
     (tmp_path / "todo.json").unlink()
     monkeypatch.setattr(ha_sim, "TODO", [])
     monkeypatch.setattr(config, "SAVE_ONLY", False)
     monkeypatch.setattr(config, "AHEAD_STATE_PATH", tmp_path / "other.json")
     _everything_that_sends(monkeypatch)
-    assert {p.removeprefix("services/").replace("/", ".") for _, p in wire.changes} == saved
+    arrived = [(f"{c['domain']}.{c['service']}", c["data"]) for c in ha_sim.SERVICE_LOG]
+    arrived = [(call, data) for call, data in arrived if f"services/{call.replace('.', '/')}" not in READS]
+    assert len(arrived) == len(wire.changes)
+
+    def messages(rows):         # the Done buttons need an entry on the real list, so they are not compared
+        return [(call, data["title"], data["message"]) for call, data in rows if call.startswith("notify.")]
+    assert messages(arrived) == messages(saved) and len(messages(saved)) >= 10
+    assert {call for call, _ in arrived} == {call for call, _ in saved}
 
 
 def test_what_is_saved_is_what_would_have_been_sent(wire, tmp_path):
@@ -191,24 +205,29 @@ def test_reads_still_work(wire):
     assert ha.get_forecast("weather.home", "daily") and ha.get_todo_items("todo.hearthbeat") == []
 
 
-def test_only_these_files_talk_to_the_network():
+def test_only_these_files_can_open_a_connection():
     """A new way out has to be added here, and then somebody thinks about this switch."""
-    found = set()
-    for path in sorted((ROOT / "house").glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            names = []
+    risky = {"httpx", "socket", "smtplib", "ssl", "asyncio", "subprocess", "http", "urllib", "requests", "aiohttp",
+             "websockets", "google", "importlib", "ctypes"}
+    imports, httpx_calls = set(), set()
+    for path in (ROOT / "house").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                names = [node.module or ""]
-            if {n.split(".")[0] for n in names} & {"requests", "urllib", "aiohttp", "http", "websockets", "subprocess"}:
-                found.add((path.name, "import"))
-            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "httpx"
-                    and node.attr[0].islower()) or (isinstance(node, ast.Attribute) and node.attr.endswith("Client")
-                                                     and isinstance(node.value, ast.Name) and node.value.id == "httpx"):
-                found.add((path.name, f"httpx.{node.attr}"))
-    assert found == {("ha.py", "httpx.get"), ("ha.py", "httpx.post"), ("privacy_gateway.py", "httpx.post")}
+                imports |= {(path.name, a.name + (f" as {a.asname}" if a.asname else "")) for a in node.names
+                            if a.name.split(".")[0] in risky}
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in risky:
+                imports.add((path.name, node.module))
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "httpx":
+                if not (node.attr.endswith(("Error", "Timeout")) or node.attr == "Response"):
+                    httpx_calls.add((path.name, node.attr))
+    assert httpx_calls == {("ha.py", "get"), ("ha.py", "post"), ("privacy_gateway.py", "post")}
+    assert imports == {
+        *((name, "httpx") for name in ("ha.py", "privacy_gateway.py")),
+        *((name, "httpx") for name in ("action_poller.py", "ahead.py", "look.py", "todo.py")),      # its errors only
+        *((name, "google.cloud") for name in ("action_poller.py", "email_ingest.py", "snapshot_mirror.py")),
+        *(("privacy_gateway.py", f"google.adk.{m}") for m in ("agents", "models.lite_llm", "tools")),
+        ("config.py", "socket"),                                                                    # this machine's name
+    }
 
 
 @pytest.mark.parametrize("value, on", [
@@ -217,6 +236,16 @@ def test_only_these_files_talk_to_the_network():
 ])
 def test_a_typo_does_not_start_sending(value, on):
     assert config.is_yes(value) is on
+
+
+@pytest.mark.parametrize("setting, on", [("1", "True"), ("ture", "True"), ("0", "False"), (None, "False")])
+def test_the_setting_reaches_the_switch(setting, on):
+    env = {k: v for k, v in os.environ.items() if k not in ("SAVE_ONLY", "SAVED_DIR")} | {"SAVED_DIR": ""}
+    env |= {"SAVE_ONLY": setting} if setting else {}
+    shown = subprocess.run(
+        [sys.executable, "-c", "from house import config; print(config.SAVE_ONLY, config.SAVED_DIR.name)"],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
+    assert shown.split() == [on, "saved"]
 
 
 def test_the_real_house_does_not_run_on_it(wire, monkeypatch):
@@ -243,39 +272,78 @@ def no_cloud(monkeypatch):
         monkeypatch.setattr(module, name, never)
 
 
-def test_one_look_reads_and_saves(wire, no_cloud, monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(config, "SAVE_ONLY", False)     # it turns this on by itself
-    outcome = look.main()
-    assert config.SAVE_ONLY and wire.changes == []
-    entities, events_ = len(json.loads(_only(tmp_path, "snapshot"))["entities"]), len(ha_sim.CALENDAR)
-    assert outcome["what the cloud would get"].startswith(f"{entities} entities, {events_} calendar events")
-    assert outcome["the message about tomorrow"] == "3 lines saved"
-    assert outcome["the calendar and the approval helper"] == "both there"
-    scrub.assert_clean(_only(tmp_path, "snapshot"), TMAP)
-    (row,) = _saved(tmp_path)
-    assert row["call"] == f"notify.{config.NOTIFY_SERVICE}" and "No school tomorrow" in row["data"]["message"]
-    asked = _only(tmp_path, "requests").splitlines()
-    assert "GET /api/states/person.alex" in asked
-    assert [r.partition("/api/")[2] for r in asked] == [p for _, p in wire.sent]
-    shown = capsys.readouterr().out.lower()
-    assert "nothing was sent" in shown and not [n for n in ("alex", "riley", "maplewood") if n in shown]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["saved"]      # and no notes about having told anybody
+SNAP, TOMORROW = "what the cloud would get", "the message about tomorrow"
 
 
 def _only(tmp_path, kind):
     (path,) = (tmp_path / "saved").glob(f"{kind}-*")
+    assert os.name != "posix" or path.stat().st_mode & 0o077 == 0
     return path.read_text(encoding="utf-8")
 
 
-def test_one_look_goes_on_when_a_part_fails(wire, no_cloud, monkeypatch, tmp_path):
-    monkeypatch.setattr(privacy_gateway, "detect_pii", MagicMock(side_effect=RuntimeError("Riley's model is down")))
+def test_one_look_reads_and_saves(wire, no_cloud, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(config, "SAVE_ONLY", False)     # it turns this on by itself
+    monkeypatch.setattr(config, "NOTIFY_SERVICE", "mobile_app_alexs_pixel")
+    monkeypatch.setattr(config, "CALENDAR_ENTITY", "calendar.hartwell_family")
+    ha_sim.STATES["calendar.hartwell_family"] = {"entity_id": "calendar.hartwell_family", "state": "on", "attributes": {}}
     outcome = look.main()
-    assert outcome["what the cloud would get"] == "failed: RuntimeError"
-    assert outcome["the message about tomorrow"] == "3 lines saved"
-    assert not list((tmp_path / "saved").glob("snapshot-*"))
+    assert config.SAVE_ONLY and wire.changes == []
+    snap = json.loads(_only(tmp_path, "snapshot"))
+    assert outcome[SNAP].startswith(f"{len(snap['entities'])} entities, {len(ha_sim.CALENDAR)} calendar events")
+    assert outcome[TOMORROW] == "3 lines saved"
+    assert outcome["the Hearthbeat calendar"] == outcome["the approval helper"] == "there"
+    scrub.assert_clean(_only(tmp_path, "snapshot"), TMAP)
+    (row,) = _saved(tmp_path)
+    assert row["call"] == "notify.mobile_app_alexs_pixel" and "No school tomorrow" in row["data"]["message"]
+    asked = _only(tmp_path, "requests").splitlines()
+    assert "GET /api/states/person.alex" in asked
+    assert [r.partition("/api/")[2] for r in asked] == [p for _, p in wire.sent]
+    shown = "\n".join(x for x in capsys.readouterr().out.lower().splitlines() if not x.startswith("[ha-sim]"))
+    assert "nothing was sent" in shown and not [n for n in ("alex", "riley", "maplewood", "hartwell") if n in shown]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["saved"]      # and no notes about having told anybody
 
 
-def test_one_look_without_an_ahead_file(wire, no_cloud, monkeypatch, tmp_path):
+def test_one_look_at_a_house_that_is_not_set_up_yet(wire, no_cloud, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "AHEAD_PATH", tmp_path / "none.yaml")
-    assert look.main()["the message about tomorrow"] == "off, there is no ahead file"
-    assert _saved(tmp_path) == []
+    del ha_sim.STATES[config.CALENDAR_ENTITY], ha_sim.STATES[config.APPROVAL_HELPER]
+    outcome = look.main()
+    assert "0 calendar events" in outcome[SNAP] and outcome[TOMORROW] == "off, no ahead file with tonight_at"
+    assert outcome["the Hearthbeat calendar"] == outcome["the approval helper"] == "not there"
+    assert not list((tmp_path / "saved").glob("messages-*"))
+    with pytest.raises(httpx.HTTPStatusError):          # the mirror itself keeps the last good snapshot
+        look.snapshot_mirror.build_snapshot()
+
+
+@pytest.mark.parametrize("line, says", [
+    ("", "off, no ahead file with tonight_at"), ('tonight_at: "9:00"', "failed: ValueError")])
+def test_one_look_says_no_more_than_the_evening_would(wire, no_cloud, monkeypatch, tmp_path, line, says):
+    text = config.AHEAD_PATH.read_text(encoding="utf-8")
+    (tmp_path / "ahead.yaml").write_text(
+        "\n".join(x for x in text.splitlines() if not x.startswith("tonight_at")) + f"\n{line}\n", encoding="utf-8")
+    monkeypatch.setattr(config, "AHEAD_PATH", tmp_path / "ahead.yaml")
+    assert look.main()[TOMORROW] == says
+    assert not list((tmp_path / "saved").glob("messages-*"))
+
+
+def test_one_look_goes_on_when_the_local_model_is_down(wire, no_cloud, monkeypatch, tmp_path):
+    down = httpx.ConnectError("Riley", request=httpx.Request("POST", "http://model.example/v1"))
+    monkeypatch.setattr(privacy_gateway, "detect_pii", MagicMock(side_effect=down))
+    outcome = look.main()
+    assert outcome[SNAP] == "failed: ConnectError from the local model"
+    assert outcome[TOMORROW] == "3 lines saved" and not list((tmp_path / "saved").glob("snapshot-*"))
+
+
+def test_one_look_tries_a_wrong_token_once(wire, no_cloud, tmp_path):
+    wire.answer = 401
+    with pytest.raises(SystemExit, match="HTTPStatusError 401 from Home Assistant"):
+        look.main()
+    assert len(wire.sent) == 1 and not (tmp_path / "saved").exists()
+
+
+@pytest.mark.parametrize("name, value, says", [
+    ("HA_TOKEN", "", "HA_URL or HA_TOKEN is not set"), ("TOKEN_MAP_PATH", ROOT / "none.json", "token map none.json")])
+def test_one_look_stops_before_it_asks_anything(wire, no_cloud, monkeypatch, name, value, says):
+    monkeypatch.setattr(config, name, value)
+    with pytest.raises(SystemExit, match=says):
+        look.main()
+    assert wire.sent == []

@@ -10,44 +10,61 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections import Counter
 from datetime import datetime
-from typing import Any
 
 import httpx
 
 from app.policy import load_policy
-from house import ahead, config, ha, scrub, setup_ha, snapshot_mirror
+from house import ahead, config, ha, scrub, snapshot_mirror
+
+
+def _why(e: Exception) -> str:
+    """Never the message itself, which could quote the house."""
+    if not isinstance(e, httpx.HTTPError):
+        return type(e).__name__
+    try:
+        who = "Home Assistant" if str(e.request.url).startswith(config.HA_URL) else "the local model"
+    except RuntimeError:                # no request was made
+        who = "Home Assistant"
+    code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""
+    return f"{type(e).__name__}{code} from {who}"
 
 
 def main() -> dict[str, str]:
     """Prints how each part went, with counts and no names."""
     config.SAVE_ONLY = True
     ha.requests_made.clear()
-    config.SAVED_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmap = scrub.load_map(config.TOKEN_MAP_PATH)        # without it nothing can be checked, so stop here
+    try:
+        tmap = scrub.load_map(config.TOKEN_MAP_PATH)
+    except Exception as e:  # noqa: BLE001
+        sys.exit(f"[look] stopped: the token map {config.TOKEN_MAP_PATH.name} could not be read ({type(e).__name__})")
+    if not (config.HA_URL and config.HA_TOKEN):
+        sys.exit("[look] stopped: HA_URL or HA_TOKEN is not set")
+    try:                                # once, because Home Assistant counts and reports wrong tokens
+        there = {s.get("entity_id") for s in ha.get_states()}
+    except Exception as e:  # noqa: BLE001
+        sys.exit(f"[look] stopped: no answer that can be used ({_why(e)})")
     policy = load_policy(config.REPO_ROOT / "config" / "policy.yaml")
-    outcome: dict[str, str] = {}
+    stamp, outcome = f"{datetime.now():%Y-%m-%d-%H%M%S}", {}
 
     def part(name: str, do) -> None:
         try:
             outcome[name] = do()
-        except Exception as e:  # noqa: BLE001     (the message could quote the house)
-            code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""
-            outcome[name] = f"failed: {type(e).__name__}{code}"
+        except Exception as e:  # noqa: BLE001
+            outcome[name] = f"failed: {_why(e)}"
         print(f"[look] {name}: {outcome[name]}")
 
     def snapshot() -> str:
-        snap: dict[str, Any] = snapshot_mirror.build_snapshot()
-        path = config.SAVED_DIR / f"snapshot-{datetime.now():%Y-%m-%d-%H%M%S}.json"
-        path.write_text(json.dumps(snap, ensure_ascii=False, indent=1), encoding="utf-8")
-        path.chmod(0o600)
-        return (f"{len(snap['entities'])} entities, {len(snap['calendar'])} calendar events, "
-                f"{snap['map_hits']} names replaced")
+        snap = snapshot_mirror.build_snapshot(needs_calendar=False)
+        ha.save_to_file(f"snapshot-{stamp}.json", json.dumps(snap, ensure_ascii=False, indent=1))
+        return (f"{len(snap['entities'])} entities, {len(snap['calendar'])} calendar events. "
+                "Look in the file for names that the token map does not know")
 
     def evening() -> str:
-        if not ahead.load_config():
-            return "off, there is no ahead file"
+        if ahead.load_config().get("tonight_at") is None:
+            return "off, no ahead file with tonight_at"
         note = ahead.preview(policy, tmap)
         if note is None:
             return "nothing to say"
@@ -56,11 +73,10 @@ def main() -> dict[str, str]:
 
     part("what the cloud would get", snapshot)
     part("the message about tomorrow", evening)
-    part("the calendar and the approval helper", lambda: "both there" if setup_ha.verify() else "not both there")
+    for name, entity in (("the Hearthbeat calendar", config.CALENDAR_ENTITY), ("the approval helper", config.APPROVAL_HELPER)):
+        part(name, lambda e=entity: "there" if e in there else "not there")
     # Entity ids can hold a name, so the full list goes to a file.
-    path = config.SAVED_DIR / f"requests-{datetime.now():%Y-%m-%d-%H%M%S}.txt"
-    path.write_text("\n".join(ha.requests_made) + "\n", encoding="utf-8")
-    path.chmod(0o600)
+    ha.save_to_file(f"requests-{stamp}.txt", "\n".join(ha.requests_made))
     kinds = Counter(re.sub(r"(states|calendars)/.*", r"\1/...", r) for r in ha.requests_made)
     for request, times in sorted(kinds.items()):
         print(f"[look] asked Home Assistant {times}x: {request}")
