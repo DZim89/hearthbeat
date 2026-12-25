@@ -1,6 +1,8 @@
 """Five approvals in a row, one question, always revocable, and every doubt asks."""
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -353,16 +355,36 @@ def test_when_the_file_cannot_be_written_it_asks(house, monkeypatch):
     assert house.titled("permission slip") and not house.titled("→")
 
 
-def test_two_pollers_send_one_a_day_between_them(house):
+def _together(*jobs):
+    with ThreadPoolExecutor(len(jobs)) as pool:
+        return [f.exception() for f in [pool.submit(job) for job in jobs]]
+
+
+def _slow_save(monkeypatch):
+    save = trust._save
+    monkeypatch.setattr(trust, "_save", lambda data: (time.sleep(0.05), save(data)))
+
+
+def test_two_pollers_send_one_a_day_between_them(house, monkeypatch):
     house.trusted()
     action = house.db[poller.ACTIONS][house.queue()]["action"]
-    before = config.TRUST_PATH.read_text()
+    _slow_save(monkeypatch)
+    failed = _together(*[lambda n=n: trust.mark_sending(f"a{n}", action, POLICY, house.now) for n in range(5)])
+    assert sorted(type(e).__name__ for e in failed) == ["NoneType"] + ["ValueError"] * 4
+
+
+def test_a_report_in_another_poller_does_not_undo_a_stop(house, monkeypatch):
+    house.trusted()
+    action = house.db[poller.ACTIONS][house.queue()]["action"]
     trust.mark_sending("one", action, POLICY, house.now)
-    config.TRUST_PATH.write_text(before)                        # what the other poller had read
-    with pytest.raises(OSError):
-        trust.mark_sending("two", action, POLICY, house.now)
-    trust.mark_sending("three", action, POLICY, house.now + timedelta(days=1))
-    assert len(list(config.TRUST_PATH.parent.glob("*.sent"))) == 1
+    _slow_save(monkeypatch)
+    stop = f"{trust.STOP}{trust._id(KIND)}"
+    failed = _together(
+        lambda: trust.reported(KIND), lambda: trust.mark_sent("one"),
+        lambda: trust.answer(stop, POLICY, house.now), lambda: trust.mark_sent("one"))
+    assert failed == [None] * 4
+    row = json.loads(config.TRUST_PATH.read_text())[KIND]
+    assert row["state"] == "declined" and "report" not in row
 
 
 def test_a_long_message_still_fits_a_notification(house):

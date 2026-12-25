@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -33,6 +35,22 @@ def _load() -> dict[str, dict[str, Any]]:
     if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
         raise ValueError("trust file has the wrong shape")
     return data
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    """One reader and writer at a time, also across processes. Without it, a late
+    save could bring back trust that was just ended. Closing the file unlocks it."""
+    config.TRUST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(config.TRUST_PATH.with_suffix(".lock"), "a+b") as f:
+        try:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        except ImportError:                         # Windows
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        yield
 
 
 def _save(data: dict[str, dict[str, Any]]) -> None:
@@ -107,25 +125,22 @@ def was_sent(action_id: str) -> bool:
         return False
 
 
+@_locked()
 def mark_sending(action_id: str, action: dict[str, Any], policy: Policy, now: datetime) -> None:
     """Before the send, so that whatever happens next, today's one is used up and
     the lead hears about it. Raises if trust ended in the meantime."""
     data = _load()
     kind = kind_of(action["action_type"], action["entity"])
-    if not _is_trusted(kind, data[kind], policy, now):
-        raise ValueError("no longer trusted")
-    # Creating a file works for one process only, so two pollers cannot both send.
-    day = config.TRUST_PATH.with_name(f"trust-{_id(kind)}-{now.astimezone(policy.tz).date()}.sent")
-    os.close(os.open(day, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-    for old in day.parent.glob(f"trust-{_id(kind)}-*.sent"):
-        if old.name < day.name:
-            old.unlink(missing_ok=True)
-    data[kind].update(
-        last_sent=now.astimezone(policy.tz).date().isoformat(), last_id=action_id,
+    row, today = data[kind], now.astimezone(policy.tz).date().isoformat()
+    if not _is_trusted(kind, row, policy, now) or (row.get("last_sent") or "") >= today or row.get("report"):
+        raise ValueError("no longer allowed")       # another poller may have been first
+    row.update(
+        last_sent=today, last_id=action_id,
         report={"message": str(action["message"])[:500], "sure": False})
     _save(data)
 
 
+@_locked()
 def mark_sent(action_id: str) -> None:
     data = _load()
     for row in data.values():
@@ -148,12 +163,14 @@ def reports() -> list[tuple[str, dict[str, Any]]]:
     return out
 
 
+@_locked()
 def reported(kind: str) -> None:
     data = _load()
     data[kind].pop("report", None)
     _save(data)
 
 
+@_locked()
 def record(slip: dict[str, Any], approved: bool, policy: Policy, now: datetime) -> str | None:
     """Count a tap on the lead's phone. Returns the kind to offer trust for, the
     first time enough approvals came in a row. A denial starts the count over."""
@@ -172,6 +189,7 @@ def record(slip: dict[str, Any], approved: bool, policy: Policy, now: datetime) 
     return kind if offer else None
 
 
+@_locked()
 def not_offered(kind: str) -> None:
     """The question never reached the phone, so it still may be asked once."""
     data = _load()
@@ -194,6 +212,7 @@ def offer_message(kind: str, policy: Policy) -> dict[str, Any]:
     }
 
 
+@_locked()
 def answer(tap: str, policy: Policy, now: datetime) -> str | None:
     """A tap on one of the buttons above. Returns what to say back, or None if
     the tap is not one of ours or no longer means anything."""
@@ -222,6 +241,7 @@ def answer(tap: str, policy: Policy, now: datetime) -> str | None:
     return said
 
 
+@_locked()
 def main(argv: list[str]) -> int:
     """`python -m house.trust` lists what is trusted. `... stop` ends all of it.
     `... ask-again` lets a kind that was declined be offered once more."""
