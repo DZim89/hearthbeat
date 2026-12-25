@@ -24,13 +24,12 @@ _ENDINGS = (
     "|app|dev|site|website|online|shop|store|link|click|top|vip|win|bid|loan|cash|money|bank"
     "|school|academy|education|church|club|tech|cloud|email|page|xn--[a-z0-9-]{1,59}"
 )
-_HOST = r"(?:[a-z0-9-]{1,63}\.){1,6}"
+_HOST = r"(?:[A-Za-z0-9-]{1,63}\.){1,6}"
 _REST = r"[/?:#][^\s<>\"')]"
 _LINK_RE = re.compile(
     r"(?i:\b(?:[a-z][a-z0-9+.-]{1,20}://|mailto:|www\.)[^\s<>\"')]+)"     # scheme or www.
-    # Any ending with a path, but not "Mr.Smith/Ms.Lee": one case throughout.
-    rf"|(?<![@\w.-]){_HOST}[a-z]{{2,24}}{_REST}+"
-    rf"|(?<![@\w.-]){_HOST.replace('a-z', 'A-Z')}[A-Z]{{2,24}}{_REST}+"
+    # Any ending with a path, unless it is capitalised like a name: "Mr.Smith/Ms.Lee".
+    rf"|(?<![@\w.-]){_HOST}(?![A-Z][a-z]+[/?:#])[A-Za-z]{{2,24}}(?:{_REST}+|/)"
     rf"|(?<![@\w.-])(?i:{_HOST}(?:{_ENDINGS}))(?![\w-])(?:{_REST}*)?"        # bare host
     r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}[/:][^\s<>\"')]*"                    # 203.0.113.5/x
 )
@@ -147,7 +146,8 @@ def strip_links(text: str) -> str:
 
 
 def has_link(text: str) -> bool:
-    return bool(_LINK_RE.search(text))
+    """Also when an invisible or full-width character breaks up the address."""
+    return any(_LINK_RE.search(t) for t in (text, canonicalize(text)[0]))
 
 
 def _plain_letters(text: str) -> str:

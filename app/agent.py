@@ -65,7 +65,10 @@ def withhold_unsafe_facts(callback_context, llm_response):
     wrote reads like an injection, the planner gets a fixed sentence instead."""
     content = getattr(llm_response, "content", None)
     parts = (getattr(content, "parts", None) or []) if content else []
-    text = "\n".join(p.text for p in parts if getattr(p, "text", None))
+    # Thoughts are skipped because ADK never stores them in state.
+    text = "\n".join(
+        p.text for p in parts if getattr(p, "text", None) and not getattr(p, "thought", None)
+    )
     reasons = untrusted.scan(text) if text else []
     if not reasons:
         return None

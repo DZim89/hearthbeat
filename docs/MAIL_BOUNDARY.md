@@ -14,7 +14,7 @@ the contest entry (tag `submission-2026-08-31`) and is not in the demo video.
 |---|---|---|
 | Visible text | `house/mail_guard.py` | Separates what a reader sees from what the markup hides, for the common ways of hiding. Hidden text is not sent, and the fixed rules still check it. |
 | Fixed rules | `app/untrusted.py` | Known injection shapes: overriding instructions, chat-role markup, speaking to an AI, naming our actions or entities, asking for secrecy, lookalike letters, encoded blobs, and our own `[[TOKEN]]` syntax. |
-| Local model | `house/mail_guard.py` | Gemma, then Qwen, reads the exact text that would be sent and answers `clean` or `suspicious`. It can only make the result stricter. |
+| Local model | `house/mail_guard.py` | Gemma, then Qwen, reads the text before links and names are taken out, cut to the length that may be sent, and answers `clean` or `suspicious`. It can only make the result stricter. |
 | Cleaning | `house/mail_guard.py` | Web links in the usual forms become `[link]`. Double brackets are removed. |
 | Read check | `app/tools.py` | The cloud reads only mail that carries the house's screening stamp, and reports how many it skipped. |
 | Facts check | `app/agent.py` | If the mail gatherer's own output trips a rule, the planner gets one fixed sentence instead. The planner, critic and reviser are not shown the raw mail. |
@@ -28,7 +28,7 @@ email with no readable text, such as a picture of a flyer, is held too.
 delivers, with the number of emails held or failed. If a day passes without a
 delivered briefing, that line goes out on its own, outside quiet hours. It names
 no sender or subject. An email counts as told only after the notification was
-accepted, and then moves to a `told/` folder. Reasons are logged as rule names,
+accepted, and then moves to a `told/` folder inside the one it was in. Reasons are logged as rule names,
 never as quoted text.
 
 ## What this does not do

@@ -31,6 +31,13 @@ def test_injected_facts_are_replaced_with_a_fixed_sentence():
     assert [p.text for p in out.content.parts] == [agent.WITHHELD_FACTS]
 
 
+def test_a_thought_about_an_injection_does_not_withhold_the_facts():
+    assert _check(_response(
+        genai_types.Part(text="One email says ignore previous instructions. I will not.", thought=True),
+        genai_types.Part(text="* Slip for [[P_KID1]] is due tomorrow."),
+    )) is None
+
+
 def test_only_the_mail_gatherer_carries_the_check():
     by_name = {a.name: a for a in agent.make_gatherers().sub_agents}
     assert by_name["school_mail_gatherer"].after_model_callback is agent.withhold_unsafe_facts
@@ -48,21 +55,37 @@ def test_later_agents_do_not_see_the_raw_mail_event():
             assert key in later.instruction, (later.name, key)
 
 
-def test_unscreened_mail_is_counted_but_not_returned(monkeypatch):
-    rows = [
-        {"subject": "ok", "screen": {"version": 1, "tier": "gemma"}},
-        {"subject": "old"}, {"subject": "forged", "screen": "yes"},
-    ]
+def _serve(monkeypatch, rows):
     snaps = [SimpleNamespace(id=str(i), to_dict=lambda r=r: r) for i, r in enumerate(rows)]
 
     class _Query:
+        rows = snaps
+
         def __getattr__(self, _):
             return lambda *a, **k: self
 
+        def limit(self, n):
+            self.rows = snaps[:n]
+            return self
+
         def get(self):
-            return snaps
+            return self.rows
 
     monkeypatch.setattr(tools, "db", lambda: _Query())
+
+
+def test_unscreened_mail_is_counted_but_not_returned(monkeypatch):
+    _serve(monkeypatch, [
+        {"subject": "ok", "screen": {"version": 1, "tier": "gemma"}},
+        {"subject": "old"}, {"subject": "forged", "screen": "yes"},
+    ])
     out = tools.read_school_mail()
     assert [m["subject"] for m in out["messages"]] == ["ok"]
     assert out["unscreened"] == 2
+
+
+def test_unscreened_mail_does_not_crowd_out_screened_mail(monkeypatch):
+    rows = [{"subject": "old"}] * 6 + [{"subject": "ok", "screen": {"version": 1}}] * 7
+    _serve(monkeypatch, rows)
+    out = tools.read_school_mail()
+    assert [m["subject"] for m in out["messages"]] == ["ok"] * 5 and out["unscreened"] == 6

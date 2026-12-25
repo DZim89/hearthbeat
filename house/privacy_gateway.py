@@ -139,7 +139,10 @@ def qwen_chat(prompt: str, max_tokens: int = 512) -> str:
         timeout=config.GATEWAY_TIMEOUT_S,
     )
     r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"]
+    choice = r.json()["choices"][0]
+    if choice.get("finish_reason") == "length":
+        raise RuntimeError("the local model's answer was cut off")
+    return choice["message"]["content"]
 
 
 def _detect_via_ollama(text: str) -> list[str]:

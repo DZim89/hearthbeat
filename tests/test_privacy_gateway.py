@@ -123,3 +123,17 @@ def test_detect_fixture_invalid_raises_span_parse_error(monkeypatch, tmp_path, p
     monkeypatch.setattr(pg.config, "REPO_ROOT", tmp_path)
     with pytest.raises(pg.SpanParseError):
         pg._detect_fixture("dummy text")
+
+
+def test_a_cut_off_qwen_answer_is_no_answer(monkeypatch):
+    import httpx
+
+    reply = {"choices": [{"finish_reason": "length", "message": {"content": "[]"}}]}
+    monkeypatch.setattr(
+        httpx, "post",
+        lambda *a, **k: type("R", (), {"raise_for_status": lambda s: None, "json": lambda s: reply})(),
+    )
+    with pytest.raises(RuntimeError, match="cut off"):
+        pg.qwen_chat("text")
+    reply["choices"][0]["finish_reason"] = "stop"
+    assert pg.qwen_chat("text") == "[]"

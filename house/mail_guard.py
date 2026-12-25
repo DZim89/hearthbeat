@@ -77,6 +77,7 @@ class Screened:
     body: str
     reasons: list[str] = field(default_factory=list)
     tier: str = ""
+    map_hits: int = 0         # family names replaced here, before deep_scrub
 
     @property
     def held(self) -> bool:
@@ -92,7 +93,7 @@ _HIDING = re.compile(
     r"|(?:left|top|right|text-indent|margin-left):-\d{3,}|scale\(0\)|clip:rect\(0"
 )
 _BLOCK_STYLE = re.compile(r"display\s*:\s*(?:block|table|flex|grid|list-item)", re.IGNORECASE)
-_CSS_RULE = re.compile(r"([^{}]{1,300})\{([^{}]{0,2000})\}")
+_SHOWS = re.compile(r"display\s*:\s*(?!\s*none)|visibility\s*:\s*visible", re.IGNORECASE)
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
 # Every other tag separates words. An inline tag may or may not ("<b>Ri</b>ley",
 # but also two spans styled as blocks), so it leaves a GAP, and _outgoing looks
@@ -118,17 +119,42 @@ def _hides(css: str) -> bool:
     return bool(_HIDING.search(re.sub(r"\s+", "", css).lower()))
 
 
+def _top_level_rules(css: str) -> list[tuple[str, str]]:
+    """(selectors, body) of each rule outside @media and the like: those apply
+    on some screens only, so what they hide counts as visible."""
+    rules, depth, selectors, body, nested = [], 0, "", "", False
+    for piece in re.split(r"([{}])", css):
+        if piece == "{":
+            depth += 1
+            nested = nested or depth > 1
+        elif piece == "}":
+            if depth == 1 and not nested:
+                rules.append((selectors.rsplit(";", 1)[-1], body))
+            depth = max(0, depth - 1)
+            if not depth:
+                nested = False
+        elif depth == 0:
+            selectors = piece
+        elif depth == 1:
+            body = piece
+    return rules
+
+
 def _hidden_selectors(html: str) -> set[str]:
-    """'.x' and '#y' names whose own style rule hides them."""
+    """'.x', '#y' and 'p.x' selectors whose own style rule hides them. A later
+    rule for the same selector that shows it again wins."""
     names: set[str] = set()
     for block in re.findall(r"<style[^>]{0,200}>([^<]{0,50000})", html, re.IGNORECASE):
-        for selectors, body in _CSS_RULE.findall(re.sub(r"/\*.*?\*/", "", block, flags=re.DOTALL)):
-            if _hides(body):
-                names.update(
-                    x.strip() for x in selectors.split(",")
-                    if re.fullmatch(r"\s*[a-zA-Z]{0,10}[.#][\w-]+\s*", x)
-                )
-    return {re.sub(r"^[a-zA-Z]+", "", n) for n in names}
+        for selectors, body in _top_level_rules(re.sub(r"/\*.*?\*/", "", block, flags=re.DOTALL)):
+            hides, shows = _hides(body), _SHOWS.search(body)
+            if not hides and not shows:
+                continue
+            for x in selectors.split(","):
+                m = re.fullmatch(r"\s*([a-zA-Z][a-zA-Z0-9]{0,10})?([.#][\w-]+)\s*", x)
+                if m:
+                    name = (m[1] or "").lower() + m[2]
+                    (names.add if hides else names.discard)(name)
+    return names
 
 
 class _HtmlText(HTMLParser):
@@ -142,23 +168,26 @@ class _HtmlText(HTMLParser):
         self.hidden: list[str] = []
         self.too_deep = False
         self._names = hidden_names
-        self._stack: list[tuple[str, bool]] = []
+        self._stack: list[tuple[str, bool, bool]] = []    # tag, hides, is a block
         self._hiding = 0
         self._code = 0            # inside script/style: markup, not text
 
     def _close(self, start: int) -> None:
-        for tag, hides in self._stack[start:]:
+        for tag, hides, _ in self._stack[start:]:
             self._hiding -= hides
             self._code -= tag in ("script", "style")
         del self._stack[start:]
 
     def _close_implied(self, tag: str) -> None:
         if tag not in _INLINE | _VOID and self._stack:
-            open_tags = [t for t, _ in self._stack]
+            open_tags = [entry[0] for entry in self._stack]
             if tag not in ("meta", "link", "title", "style", "script") and "head" in open_tags:
                 self._close(open_tags.index("head"))
-            if self._stack and self._stack[-1][0] == "p":
-                self._close(len(self._stack) - 1)
+            i = len(self._stack) - 1
+            while i >= 0 and self._stack[i][0] in _INLINE:
+                i -= 1
+            if i >= 0 and self._stack[i][0] == "p":     # also "<p>one<b>two<p>three"
+                self._close(i)
         closes, scope = _IMPLIED.get(tag, ((), ()))
         for i in range(len(self._stack) - 1, -1, -1):
             if not closes or self._stack[i][0] in scope:
@@ -175,7 +204,8 @@ class _HtmlText(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
         self._close_implied(tag)
-        self._separate(tag, block=bool(_BLOCK_STYLE.search(a.get("style", ""))))
+        block = bool(_BLOCK_STYLE.search(a.get("style", "")))
+        self._separate(tag, block)
         if a.get("alt"):
             self.hidden.append(a["alt"] + "\n")
         if tag in _VOID:
@@ -184,13 +214,14 @@ class _HtmlText(HTMLParser):
             self.too_deep = True
             return
         names = {f".{c}" for c in a.get("class", "").split()} | {f"#{a.get('id', '')}"}
+        names |= {tag + n for n in names}
         hides = (
             tag in ("script", "style", "head", "template", "noscript", "title")
             or "hidden" in a
-            or bool(names & self._names)
+            or bool(names & self._names and not _SHOWS.search(a.get("style", "")))
             or _hides(a.get("style", ""))
         )
-        self._stack.append((tag, hides))
+        self._stack.append((tag, hides, block))
         self._hiding += hides
         self._code += tag in ("script", "style")
 
@@ -198,13 +229,15 @@ class _HtmlText(HTMLParser):
         self.handle_starttag(tag, attrs)      # browsers ignore the slash
 
     def handle_endtag(self, tag):
+        block = False
         for i in range(len(self._stack) - 1, -1, -1):
             if self._stack[i][0] == tag:
+                block = self._stack[i][2]
                 self._close(i)
                 break
             if self._stack[i][0] in _CELL and tag not in _TABLE:
                 break                         # a stray end tag can't leave its cell
-        self._separate(tag)
+        self._separate(tag, block)
 
     def handle_data(self, data):
         if not self._code:
@@ -297,20 +330,34 @@ def _forged_token(text: str, known_tokens: frozenset[str]) -> bool:
     return any(t in text for t in known_tokens) or "[[REDACTED_" in text
 
 
-def _outgoing(text: str, tmap: scrub.TokenMap, limit: int) -> str:
-    """The text that may leave: no links, no token syntax, no invisible
-    characters. Where an invisible character or an inline tag touched a word,
-    family names are replaced BEFORE the marker goes, whether it separated two
-    words ("Sam|Grade") or split one ("Ri|ley"). deep_scrub then runs again."""
-    text, _ = untrusted.canonicalize(text, gap=untrusted.GAP)
+def _readable(text: str, limit: int, one_line: bool = False) -> str:
+    """What a reader sees, cut to `limit` at a word. A GAP still marks where an
+    invisible character or an inline tag touched a word."""
+    text = untrusted.canonicalize(text, gap=untrusted.GAP)[0].strip()
+    if one_line:
+        text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[:limit]
+        edge = max(text.rfind(" "), text.rfind("\n"))
+        text = text[:edge] if edge > limit - 80 else text
+    return text
+
+
+def _outgoing(text: str, tmap: scrub.TokenMap, limit: int) -> tuple[str, int]:
+    """(the text that may leave, names replaced): no links, no token syntax, no
+    markers. Family names are replaced BEFORE a marker goes, whether it stood
+    between two words ("Sam|Grade") or split one ("Ri|ley"). deep_scrub then
+    runs again."""
     text = untrusted.strip_links(re.sub(r"\]{2,}", ")", re.sub(r"\[{2,}", "(", text)))
-    text, _ = scrub.apply_map(text, tmap, gap=untrusted.GAP)
-    return text.replace(untrusted.GAP, "").strip()[:limit]
+    text, hits = scrub.apply_map(text, tmap, gap=untrusted.GAP)
+    text = untrusted.strip_links(text.replace(untrusted.GAP, ""))    # "ev|il.com/pay"
+    return text.strip()[:limit], hits
 
 
 def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
-    subject, body = (untrusted.canonicalize(x)[0].strip() for x in (mail.subject, mail.body))
-    subject, body = " ".join(subject.split())[:MAX_SUBJECT], body[:MAX_BODY]
+    # Cut first, clean later: what leaves is made only from what the model saw.
+    subject = _readable(mail.subject, MAX_SUBJECT, one_line=True)
+    body = _readable(mail.body, MAX_BODY)
 
     raw = "\n".join((mail.subject, mail.body, mail.hidden))
     reasons = untrusted.scan(raw)
@@ -323,13 +370,12 @@ def screen(mail: Mail, tmap: scrub.TokenMap) -> Screened:
     if reasons:  # already decided; the model could not lower it
         return Screened("", "", sorted(reasons), "rules")
 
-    verdict, tier = model_verdict(f"{subject}\n\n{body}")
+    verdict, tier = model_verdict(f"{subject}\n\n{body}".replace(untrusted.GAP, ""))
     if verdict != "clean":
         return Screened("", "", ["model_flagged"], tier)
-    return Screened(
-        " ".join(_outgoing(mail.subject, tmap, MAX_SUBJECT).split()),
-        _outgoing(mail.body, tmap, MAX_BODY), [], tier,
-    )
+    subject, subject_hits = _outgoing(subject, tmap, MAX_SUBJECT)
+    body, body_hits = _outgoing(body, tmap, MAX_BODY)
+    return Screened(subject, body, [], tier, subject_hits + body_hits)
 
 
 # ---- telling a person ------------------------------------------------------
@@ -342,12 +388,14 @@ def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
     aside that nobody has been told about yet, from local folders only. Carries
     no sender or subject, since either could be the attack."""
     cutoff = time.time() - older_than_s
-    files = [
-        path
-        for folder in _SET_ASIDE
-        for path in sorted((config.WATCH_DIR / folder).glob("*.eml"))
-        if path.stat().st_mtime <= cutoff
-    ]
+    files = []
+    for folder in _SET_ASIDE:
+        for path in sorted((config.WATCH_DIR / folder).glob("*.eml")):
+            try:
+                if path.stat().st_mtime <= cutoff:
+                    files.append(path)
+            except FileNotFoundError:       # a person moved it just now
+                continue
     if not files:
         return "", []
     what = "1 school email was held back. Please read it" if len(files) == 1 else (

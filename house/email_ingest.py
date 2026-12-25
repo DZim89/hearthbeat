@@ -20,6 +20,10 @@ from house import config, events, mail_guard, scrub
 from house.privacy_gateway import deep_scrub
 
 
+class AlreadySent(Exception):
+    """The mail went through; only moving its file failed."""
+
+
 def ingest_file(path: Path) -> None:
     raw = path.read_bytes()
     msg = BytesParser(policy=email_policy.default).parsebytes(raw)
@@ -40,6 +44,7 @@ def ingest_file(path: Path) -> None:
 
     scrub_subject = deep_scrub(screened.subject)
     scrub_body = deep_scrub(screened.body)
+    map_hits = screened.map_hits + scrub_subject.map_hits + scrub_body.map_hits
 
     db().collection(MAIL).document(doc_id).set(
         {
@@ -48,7 +53,7 @@ def ingest_file(path: Path) -> None:
             "received_at": firestore.SERVER_TIMESTAMP,
             "screen": {"version": mail_guard.GUARD_VERSION, "tier": screened.tier},
             "scrub_meta": {
-                "map_hits": scrub_subject.map_hits + scrub_body.map_hits,
+                "map_hits": map_hits,
                 "model_spans": scrub_subject.model_spans + scrub_body.model_spans,
                 "tier": scrub_body.tier,
             },
@@ -57,14 +62,17 @@ def ingest_file(path: Path) -> None:
     events.emit(
         "school_mail_ingested",
         doc_id=doc_id,
-        map_hits=scrub_subject.map_hits + scrub_body.map_hits,
+        map_hits=map_hits,
         model_spans=scrub_subject.model_spans + scrub_body.model_spans,
         privacy_tier=scrub_body.tier,
         screen_tier=screened.tier,
     )
-    mail_guard.shelve(path, "processed")
+    try:
+        mail_guard.shelve(path, "processed")
+    except OSError as e:
+        raise AlreadySent(f"could not move the file: {e}") from e
     print(
-        f"[ingest] {path.name}: map_hits={scrub_body.map_hits + scrub_subject.map_hits} "
+        f"[ingest] {path.name}: map_hits={map_hits} "
         f"gemma_spans={scrub_body.model_spans + scrub_subject.model_spans} tier={scrub_body.tier}"
     )
 
@@ -89,8 +97,8 @@ def ingest_waiting(retries: dict[str, tuple[int, float]], now: float) -> None:
             tries += 1
             retries[str(path)] = (tries, now + _wait_after(tries))
             print(f"[ingest] a mail failed (try {tries}/{MAX_TRIES}): {type(e).__name__}: {e}")
-            if tries < MAX_TRIES:
-                continue
+            if tries < MAX_TRIES or isinstance(e, AlreadySent):
+                continue      # sent mail never goes to failed/: nobody has to read it
             try:
                 mail_guard.shelve(path, "failed")  # a person is told: held_notice()
                 retries.pop(str(path), None)
