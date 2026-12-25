@@ -36,11 +36,12 @@ def read_family_calendar() -> dict[str, Any]:
     """Read the family calendar events for the next 48 hours (token space).
 
     Returns:
-        dict with key: events (list of {summary, start, end, calendar}).
+        dict with keys: events (list of {summary, start, end, calendar}), and
+        to_do ({open, done}: earlier to-dos, each {who, text, due}).
     """
     doc = db().document(HOME_DOC).get()
     data = (doc.to_dict() or {}) if doc.exists else {}
-    return {"events": data.get("calendar", [])}
+    return {"events": data.get("calendar", []), "to_do": data.get("to_do", {})}
 
 
 def read_school_mail() -> dict[str, Any]:

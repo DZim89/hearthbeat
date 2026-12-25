@@ -153,7 +153,8 @@ def make_gatherers() -> ParallelAgent:
             _gatherer(
                 "calendar_gatherer",
                 read_family_calendar,
-                "today's and tomorrow's events, flagging any TIME CONFLICTS explicitly",
+                "today's and tomorrow's events, flagging any TIME CONFLICTS explicitly, and "
+                "each to-do word for word with whether it is open or done",
             ),
             _gatherer(
                 "school_mail_gatherer",
@@ -204,7 +205,9 @@ def make_planner() -> Agent:
             "each family member's own briefing from them, so a fact with the wrong "
             "`about` reaches the wrong person. When a fact concerns two people, write "
             "one item for each of them. Speak to that person, name nobody else, and "
-            "leave money out unless the topic is money. Most urgent first.\n\n" + TOKEN_RULES
+            "leave money out unless the topic is money. Most urgent first. Set to_do and "
+            "due when somebody has to act. Calendar facts say which earlier to-dos are "
+            "done: leave those out of the briefing and the items.\n\n" + TOKEN_RULES
             + "\n\n" + OUTSIDE_TEXT_RULES
         ),
         include_contents="none",

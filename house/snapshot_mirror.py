@@ -12,7 +12,7 @@ from typing import Any
 from google.cloud import firestore
 
 from app.stores import HOME_DOC, db
-from house import config, events, ha, scrub
+from house import config, events, ha, scrub, todo
 
 
 def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
@@ -81,6 +81,11 @@ def build_snapshot() -> dict[str, Any]:
         "energy": energy,
         "calendar": calendar,
     }
+    if todo.is_on():
+        try:
+            snapshot["to_do"] = todo.for_cloud(datetime.now().astimezone().date())
+        except Exception as e:  # noqa: BLE001
+            print(f"[mirror] to-do list not read: {type(e).__name__}")
     # Scrub the WHOLE serialized snapshot (names hide in friendly_names and
     # entity ids too), then hard-verify before it may leave the house.
     # ensure_ascii=False: an escaped non-ASCII name must not dodge the regexes.

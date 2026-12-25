@@ -23,7 +23,7 @@ from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import ACTIONS, SLIPS, db
-from house import briefings, config, events, ha, mail_guard, scrub, trust
+from house import briefings, config, events, ha, mail_guard, scrub, todo, trust
 
 APPROVE_PREFIX = "HEARTH_APPROVE_"
 DENY_PREFIX = "HEARTH_DENY_"
@@ -149,8 +149,10 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
             else f"hearthbeat → {a.get('entity')}"
         )
         # Written by the house, not the model.
-        notice, told = "", []
+        notice, told, extra = "", [], {}
         if atype == "send_briefing":
+            if done_buttons := _update_to_do_list(doc, tmap, now):
+                extra = {"data": {"actions": done_buttons}}
             try:
                 notice, told = mail_guard.held_notice()
             except OSError as e:        # an unreadable folder must not stop the briefing
@@ -159,6 +161,7 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
         ha.call_service("notify", config.NOTIFY_SERVICE, {
             "title": title,
             "message": a.get("message", "")[: 600 - len(notice)] + notice,
+            **extra,
         })
         mail_guard.mark_told(told)
     else:  # policy already refused unknown types; belt and suspenders
@@ -174,6 +177,22 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
     print(f"[poller] executed {doc_id} ({atype})")
     if atype == "send_briefing":        # last, so a retry never repeats the family's
         briefings.deliver(doc, policy, tmap)
+
+
+def _update_to_do_list(doc: dict, tmap: scrub.TokenMap, now: datetime) -> list[dict[str, str]]:
+    """New things to do go on the list, and what is done leaves today's facts.
+    Returns the Done buttons. The briefing goes out whatever happens here."""
+    today = now.date()
+    if not todo.is_on() or not briefings.is_todays(str(doc.get("run_id", "")), today):
+        return []
+    try:
+        doc["items"] = todo.without_done(doc.get("items"), today)
+        added = todo.add_new(doc["items"], tmap, today)
+        events.emit("to_do_updated", added=added)
+        return todo.buttons(tmap, today)
+    except Exception as e:  # noqa: BLE001
+        print(f"[poller] to-do list not updated: {type(e).__name__}: {e}")
+        return []
 
 
 def _ask_after_all(doc_id: str) -> None:
@@ -264,6 +283,16 @@ def _answer_about_trust(tap: str) -> None:
     events.emit("trust_answered", answer=tap.rpartition("_")[0])
 
 
+def _answer_about_to_do(tap: str) -> None:
+    try:
+        said = todo.answer(tap, scrub.load_map(config.TOKEN_MAP_PATH)) if todo.is_on() else None
+    except (httpx.HTTPStatusError, ValueError, KeyError) as e:      # trying again would block other taps
+        print(f"[poller] to-do tap failed: {type(e).__name__}")
+        said = {"title": "hearthbeat", "message": "I couldn't change that. Please cross it out on the list itself."}
+    if said:
+        ha.call_service("notify", config.NOTIFY_SERVICE, said)
+
+
 def _check_approval_helper() -> bool:
     """Act on taps. False if the helper is not there to be read."""
     # Drain up to 3 taps per cycle — the helper is a single slot, so clear and
@@ -279,6 +308,8 @@ def _check_approval_helper() -> bool:
             _decide(value.removeprefix(DENY_PREFIX), False, "ha_mobile")
         elif value.startswith((trust.YES, trust.NO, trust.STOP)):
             _answer_about_trust(value)
+        elif value.startswith((todo.DONE, todo.UNDO)):
+            _answer_about_to_do(value)
         else:
             return True
         ha.call_service(

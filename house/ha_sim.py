@@ -18,6 +18,7 @@ app = FastAPI(title="ha-sim")
 STATES: dict[str, dict[str, Any]] = {}
 CALENDAR: list[dict[str, Any]] = []
 SERVICE_LOG: list[dict[str, Any]] = []
+TODO: list[dict[str, Any]] = []
 
 
 def _load() -> None:
@@ -53,7 +54,7 @@ async def calendar(entity_id: str) -> list[dict[str, Any]]:
 
 
 @app.post("/api/services/{domain}/{service}")
-async def call_service(domain: str, service: str, request: Request) -> list:
+async def call_service(domain: str, service: str, request: Request) -> Any:
     data = await request.json()
     SERVICE_LOG.append({"domain": domain, "service": service, "data": data})
     print(f"[ha-sim] service call: {domain}.{service} {json.dumps(data)[:200]}")
@@ -75,6 +76,19 @@ async def call_service(domain: str, service: str, request: Request) -> list:
         print(f"[ha-sim] 📅 calendar event created: {data.get('summary')}")
     elif domain == "notify":
         print(f"[ha-sim] 📱 NOTIFICATION → {service}: {data.get('title')} | {data.get('message')}")
+    elif domain == "todo" and service == "get_items":
+        items = [i for i in TODO if i["status"] in data.get("status", ["needs_action"])]
+        return {"changed_states": [], "service_response": {data.get("entity_id", ""): {"items": items}}}
+    elif domain == "todo" and service == "add_item":
+        TODO.append({"summary": data["item"], "uid": f"sim-{len(TODO) + 1}", "status": "needs_action",
+                     "due": data.get("due_date", "")})
+        print(f"[ha-sim] ☐ to-do added: {data['item']}")
+    elif domain == "todo" and service == "update_item":
+        for item in TODO:
+            if data["item"] in (item["uid"], item["summary"]):
+                item["status"] = data.get("status", item["status"])
+                print(f"[ha-sim] {'☑' if item['status'] == 'completed' else '☐'} {item['summary']}")
+                break
     elif domain == "input_text" and service == "set_value":
         eid = data.get("entity_id", "")
         STATES.setdefault(eid, {"entity_id": eid, "attributes": {}})["state"] = data.get(

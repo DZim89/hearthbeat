@@ -308,7 +308,7 @@ def test_a_badly_written_fact_does_not_cost_the_plan(bad):
     good = [_item()] if isinstance(bad, list) else []
     items = bad + good if isinstance(bad, list) else bad
     plan = DayPlan.model_validate({"summary": "s", "briefing_md": "b", "items": items})
-    assert [i.model_dump() for i in plan.items] == good
+    assert [i.model_dump(exclude_defaults=True) for i in plan.items] == good
 
 
 @pytest.mark.parametrize("change, kept", [

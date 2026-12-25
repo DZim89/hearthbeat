@@ -38,6 +38,8 @@ class BriefItem(BaseModel):
     about: list[str] = Field(description="Token of EVERY person this fact concerns, or [[FAMILY]] for all")
     topic: Topic = Field(description="Use money, health, household or adult whenever one of them fits")
     text: str = Field(description="One fact in one short sentence, spoken to that person, naming nobody else")
+    to_do: bool = Field(default=False, description="True only if somebody has to do something: sign, bring, reply")
+    due: str = Field(default="", description="to_do only: the day it is due, YYYY-MM-DD, if a fact says so")
 
 
 class DayPlan(BaseModel):
