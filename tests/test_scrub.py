@@ -82,6 +82,18 @@ def test_redact_spans_keeps_tokens_whole():
     assert scrub.redact_spans("Ask [[P_DAD]] Ruiz", ["[[P_DAD]] Ruiz"]) == "Ask [[REDACTED_0]]"
 
 
+@pytest.mark.parametrize("text, spans, out", [
+    ("Ask Jane Doe.", ["Jane", "Jane Doe"], "Ask [[REDACTED_1]]."),        # longest wins
+    ("Ask Coach Jane Doe.", ["Coach Jane", "Jane Doe"], "Ask [[REDACTED_0]]."),
+    ("ask mr. kowal\nor Mr.\nKowal", ["Mr. Kowal"], "ask [[REDACTED_0]]\nor [[REDACTED_0]]"),
+    ("Will will swim. Beach day, Bea!", ["Will", "Bea"], "[[REDACTED_0]] will swim. Beach day, [[REDACTED_1]]!"),
+    ("MsLund wrote", ["Lund"], "Ms[[REDACTED_0]] wrote"),                  # glued: still goes
+    ("Call [[P_DAD]] Ruiz", ["DAD]] Ruiz"], "Call [[REDACTED_0]]"),         # no half token
+])
+def test_redact_spans_leaves_no_piece(text, spans, out):
+    assert scrub.redact_spans(text, spans) == out
+
+
 def test_hashed_scan_detects_leak_without_plaintext(tmap):
     hashes = set(scrub.salted_alias_hashes(tmap))
     alias = tmap.entries[0].aliases[0]

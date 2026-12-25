@@ -192,16 +192,35 @@ def rehydrate(text: str, tmap: TokenMap) -> str:
     return text
 
 
+def _places(span: str, text: str) -> list[tuple[int, int]]:
+    """Where a flagged span stands: as whole words if it does, or else anywhere. A
+    line break in it does not matter, and nor do capitals unless it is one plain
+    word: "Will" is a name, "will" is not."""
+    pattern = r"\s+".join(map(re.escape, span.split()))
+    case = re.IGNORECASE if re.search(r"[\s@\d]", span.strip()) else 0
+    whole = [m.span() for m in re.finditer(rf"(?<!\w){pattern}(?!\w)", text, case)]
+    return whole or [m.span() for m in re.finditer(pattern, text)]
+
+
 def redact_spans(text: str, spans: list[str]) -> str:
-    """Replace model-flagged spans with numbered redaction markers. Tokens stay
-    whole: a small model also reports "P_KID2" out of "[[P_KID2]]"."""
+    """Replace model-flagged spans with numbered redaction markers. Spans that
+    overlap ("Jane", "Jane Doe") go together, so no piece of one is left. Tokens
+    stay whole: a small model also reports "P_KID2" out of "[[P_KID2]]"."""
+    tokens = [m.span() for m in TOKEN_RE.finditer(text)]
+    found = []
     for i, span in enumerate(s for s in spans if s and s.strip()):
-        if not TOKEN_RE.fullmatch(span):
-            text = re.sub(
-                f"({re.escape(span)})|{TOKEN_RE.pattern}",
-                lambda m, i=i: f"[[REDACTED_{i}]]" if m[1] else m[0], text,
-            )
-    return text
+        for start, end in _places(span, text):
+            if any(a <= start and end <= b for a, b in tokens):
+                continue
+            touched = [t for t in tokens if t[0] < end and start < t[1]]
+            found.append((min([start, *(a for a, _ in touched)]),
+                          max([end, *(b for _, b in touched)]), i))
+    out, done = "", 0
+    for start, end, i in sorted(found, key=lambda f: (f[0], -f[1])):
+        if start >= done:
+            out += text[done:start] + f"[[REDACTED_{i}]]"
+        done = max(done, end)
+    return out + text[done:]
 
 
 def _neutralize_tokens(text: str, known_tokens: frozenset[str]) -> str:

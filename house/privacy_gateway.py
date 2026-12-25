@@ -66,7 +66,6 @@ class ScrubResult:
     map_hits: int
     model_spans: int
     tier: str
-    spans: tuple[str, ...] = ()       # private: stays in the house
 
 
 class SpanParseError(RuntimeError):
@@ -213,17 +212,23 @@ def detect_pii(text: str) -> tuple[list[str], str]:
     return _detect_via_qwen(text), "qwen"
 
 
-def deep_scrub(text: str, also: tuple[str, ...] = ()) -> ScrubResult:
-    """`also`: what the model found in another part of the same mail. A name
-    signed under the body is often missed when it stands alone in the subject."""
+def deep_scrub_parts(*texts: str) -> list[ScrubResult]:
+    """Scrubs the parts of one mail together: what the model finds in one part is
+    taken out of all. It often misses a name that stands alone in a subject."""
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
-    t1, hits1 = scrub.apply_map(text, tmap)          # deterministic PRE
-    spans, tier = detect_pii(t1)                      # local model, in-house
-    t2 = scrub.redact_spans(t1, [*spans, *also])  # model catches
-    t3, hits2 = scrub.apply_map(t2, tmap)             # deterministic POST
-    scrub.assert_clean(t3, tmap)                      # hard guarantee
-    return ScrubResult(text=t3, map_hits=hits1 + hits2, model_spans=len(spans), tier=tier,
-                       spans=tuple(spans))
+    mapped = [scrub.apply_map(text, tmap) for text in texts]     # deterministic PRE
+    detected = [detect_pii(text) for text, _ in mapped]           # local model, in-house
+    everything = list(dict.fromkeys(s for spans, _ in detected for s in spans))
+    out = []
+    for (text, before), (spans, tier) in zip(mapped, detected):
+        text, after = scrub.apply_map(scrub.redact_spans(text, everything), tmap)    # POST
+        scrub.assert_clean(text, tmap)                            # hard guarantee
+        out.append(ScrubResult(text, map_hits=before + after, model_spans=len(spans), tier=tier))
+    return out
+
+
+def deep_scrub(text: str) -> ScrubResult:
+    return deep_scrub_parts(text)[0]
 
 
 def make_pii_detector_agent():
