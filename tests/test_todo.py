@@ -139,13 +139,14 @@ def test_a_similar_undone_thing_still_reaches_the_child(home):
 
 def test_without_a_date_open_stays_one_and_done_stays_quiet_for_three_days(home):
     fact, day = [_item("Pack your trombone case.", due="")], timedelta(days=1)
-    for n in range(30):
+    for n in range(0, 90, 3):
         assert todo.without_done(fact, TMAP, TODAY + n * day) == fact
         assert todo.add_new(fact, TMAP, TODAY + n * day) == (n == 0)
     home.TODO[0]["status"] = "completed"
-    seen = [bool(todo.without_done(fact, TMAP, TODAY + n * day)) for n in range(30, 36)]
-    assert seen == [False, False, False, False, True, True]
-    assert todo.add_new(fact, TMAP, TODAY + 34 * day) == 1
+    seen = [(bool(todo.without_done(fact, TMAP, TODAY + n * day)), bool(todo.for_cloud(TODAY + n * day)["done"]))
+            for n in range(90, 96)]
+    assert seen == [(False, True)] * 4 + [(True, False)] * 2    # the planner hears the same as the house
+    assert todo.add_new(fact, TMAP, TODAY + 94 * day) == 1
 
 
 def test_a_far_off_thing_is_not_forgotten(home):
@@ -240,13 +241,23 @@ def test_the_cloud_hears_only_what_it_wrote(home):
     assert todo.for_cloud(TODAY + timedelta(days=30)) == {"open": [], "done": []}
 
 
-def test_an_item_that_was_not_found_again_counts_as_open(home, monkeypatch):
-    real = ha.get_todo_items
-    monkeypatch.setattr(ha, "get_todo_items", lambda e: [])
-    todo.add_new([_item()], TMAP, TODAY)
+def test_an_addition_that_never_arrived_is_tried_again(home, monkeypatch):
+    real = ha.call_service
+    monkeypatch.setattr(ha, "call_service", MagicMock(side_effect=httpx.ConnectError("off")))
+    assert todo.add_new([_item()], TMAP, TODAY) == 0
+    monkeypatch.setattr(ha, "call_service", real)
+    assert todo.add_new([_item()], TMAP, TODAY) == 1 and len(todo.buttons(TMAP, TODAY)) == 1
+
+
+def test_a_morning_that_was_cut_short_is_picked_up(home, monkeypatch):
+    real = ha.get_todo_items                                    # added, but then the list cannot be read
+    monkeypatch.setattr(ha, "get_todo_items", MagicMock(side_effect=httpx.ReadTimeout("slow")))
+    with pytest.raises(httpx.ReadTimeout):
+        todo.add_new([_item()], TMAP, TODAY)
     monkeypatch.setattr(ha, "get_todo_items", real)
-    assert todo.without_done([_item()], TMAP, TODAY) == [_item()] and todo.buttons(TMAP, TODAY) == []
-    assert len(todo.for_cloud(TODAY)["open"]) == 1
+    assert len(home.TODO) == 1
+    assert todo.without_done([_item()], TMAP, TODAY) == [_item()]
+    assert todo.add_new([_item()], TMAP, TODAY) == 0 and len(todo.buttons(TMAP, TODAY)) == 1
 
 
 # ---- in the poller ---------------------------------------------------------

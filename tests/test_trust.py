@@ -80,6 +80,7 @@ class House:
 
         monkeypatch.setattr(poller, "datetime", Clock)
         monkeypatch.setattr(config, "TRUST_PATH", tmp_path / "trust.json")
+        monkeypatch.setattr(config, "POLLER_LOCK", tmp_path / "poller.lock")
         monkeypatch.setattr(config, "TOKEN_MAP_PATH", ROOT / "fixtures" / "token_map.fixture.json")
         monkeypatch.setattr(config, "SIMULATED", False)
         monkeypatch.setattr(poller, "db", lambda: type("Db", (), {
@@ -371,6 +372,26 @@ def test_two_pollers_send_one_a_day_between_them(house, monkeypatch):
     _slow_save(monkeypatch)
     failed = _together(*[lambda n=n: trust.mark_sending(f"a{n}", action, POLICY, house.now) for n in range(5)])
     assert sorted(type(e).__name__ for e in failed) == ["NoneType"] + ["ValueError"] * 4
+
+
+def test_two_pollers_count_a_tap_once_and_lose_none(house, monkeypatch):
+    house.approve(2)
+    keys = [house.queue(), house.queue()]
+    house.cycle(1)
+    bridge = [f"HEARTH_APPROVE_{k}" for k in keys]                      # Home Assistant's own queue
+    slot, clear = {"tap": bridge.pop(0)}, []
+
+    def call(domain, service, data):
+        time.sleep(0.02)
+        if domain == "input_text":
+            clear.append(slot["tap"])
+            slot["tap"] = bridge.pop(0) if bridge else ""
+
+    monkeypatch.setattr(poller.ha, "get_state", lambda e: (time.sleep(0.02), {"state": slot["tap"]})[1])
+    monkeypatch.setattr(poller.ha, "call_service", call)
+    assert _together(poller.cycle, poller.cycle, poller.cycle) == [None] * 3
+    assert clear == [f"HEARTH_APPROVE_{k}" for k in keys]
+    assert json.loads(config.TRUST_PATH.read_text())[KIND]["in_a_row"] == 4
 
 
 def test_a_report_in_another_poller_does_not_undo_a_stop(house, monkeypatch):

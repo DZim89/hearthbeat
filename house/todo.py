@@ -143,10 +143,13 @@ def _last_day(row: dict[str, Any]) -> date:
 def without_done(items: Any, tmap: scrub.TokenMap, today: date) -> Any:
     """Today's facts, less those that somebody has already dealt with. Called
     each morning, so it also notes the day on which a thing was first seen done."""
-    rows = [r for r in _load() if today - _last_day(r) <= timedelta(days=60)]
-    over = []
-    for row, state in _with_state(rows):
+    rows, over = [], []
+    for row, state in _with_state(_load()):
         row["done_on"] = "" if state == "open" else row["done_on"] or today.isoformat()
+        still_wanted = state == "open" and not row["due"]
+        if not still_wanted and today - _last_day(row) > timedelta(days=60):
+            continue                                    # long past, so it can be forgotten
+        rows.append(row)
         if state != "open":
             over.append(row)
     _save(rows)
@@ -161,8 +164,7 @@ def without_done(items: Any, tmap: scrub.TokenMap, today: date) -> Any:
 def add_new(items: Any, tmap: scrub.TokenMap, today: date) -> int:
     """Put today's new things to do on the list. Returns how many."""
     stop_at = time.monotonic() + TIME_FOR_LIST_S
-    rows, added = _load(), 0
-    before = {i.get("uid") for i in ha.get_todo_items(config.TODO_ENTITY)}
+    rows, added = _find_uids(_load(), tmap), 0          # from a morning that was cut short
     for item in items if isinstance(items, list) else []:
         found = _read(item, tmap)
         if found is None or added >= MAX_NEW or time.monotonic() > stop_at:
@@ -187,24 +189,24 @@ def add_new(items: Any, tmap: scrub.TokenMap, today: date) -> int:
         except httpx.HTTPError as e:
             print(f"[todo] no answer for one item: {type(e).__name__}")
     _save(rows)
-    _find_uids(rows, before, tmap)
-    _save(rows)
+    _save(_find_uids(rows, tmap))
     return added
 
 
-def _find_uids(rows: list[dict[str, Any]], before: set, tmap: scrub.TokenMap) -> None:
-    """Learn which entries on the list are ours. One that was there before we
-    added anything is only ours if nothing newer has the same words."""
+def _find_uids(rows: list[dict[str, Any]], tmap: scrub.TokenMap) -> list[dict[str, Any]]:
+    """Learn which entries on the list are ours, newest first. A row whose entry
+    is not there was never added, and is dropped so that it is tried again."""
     if all(r["uid"] for r in rows):
-        return
+        return rows
     known = {r["uid"] for r in rows}
-    items = sorted(ha.get_todo_items(config.TODO_ENTITY), key=lambda i: i.get("uid") in before)
+    items = ha.get_todo_items(config.TODO_ENTITY)[::-1]
     for row in rows:
         if not row["uid"]:
             title = _title(row, tmap)
             row["uid"] = next(
                 (i["uid"] for i in items if i.get("summary") == title and i.get("uid") not in known), "") or ""
             known.add(row["uid"])
+    return [r for r in rows if r["uid"]]
 
 
 def buttons(tmap: scrub.TokenMap, today: date) -> list[dict[str, str]]:
@@ -222,7 +224,11 @@ def for_cloud(today: date) -> dict[str, list[dict[str, str]]]:
     whether it is done. Nothing that a person typed on the list ever leaves."""
     out: dict[str, list[dict[str, str]]] = {"open": [], "done": []}
     for row, state in _with_state(_load()):
-        if (state == "open" and not row["due"]) or today - _last_day(row) <= timedelta(days=7):
+        if row["due"]:
+            matters = today - _last_day(row) <= timedelta(days=7)
+        else:
+            matters = state == "open" or today - (_day(row["done_on"]) or today) <= AFTER_DONE
+        if matters:
             out["open" if state == "open" else "done"].append(
                 {"who": row["who"], "text": row["text"], "due": row["due"]})
     return {k: v[-20:] for k, v in out.items()}
