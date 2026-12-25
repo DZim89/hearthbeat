@@ -14,13 +14,14 @@ approvals in a row, Hearthbeat asks once whether it may send that kind by itself
    - **No, keep asking:** the house keeps asking, and never suggests it again.
    - No answer means no. The question is not repeated.
 4. Every message sent this way is reported to the lead with an **Ask me again**
-   button. One tap ends the trust, and it is not suggested again.
+   button, also when it is not certain that it went out. One tap ends the trust, and it is not suggested again.
 5. After 90 days it ends by itself. Five new approvals can earn it again.
 
 ## Even with trust, the house still asks when
 
 - one was already sent today
-- it is quiet hours
+- it is quiet hours, or the message is from an older day
+- the last one has not been reported to the lead yet, or the phone buttons cannot be read
 - the message is about money or an adult matter, like a hospital
 - it holds a link or anything that reads like an instruction to an AI
 - the file that remembers all this is missing or damaged
@@ -34,11 +35,17 @@ checks its own file and asks instead.
 `python -m house.trust` lists what is trusted. Add `stop` to end all of it, or
 `ask-again` to let declined kinds be suggested once more.
 
+## Before turning it on in a real house
+
+Install the approval bridge again (`docs/ha_automation.yaml`, or `python -m
+house.setup_ha`). The new one waits for the last tap to be read. With the old one,
+two quick taps can lose the first, which may be "Ask me again".
+
 ## What this does not do
 
 - Nobody reads a trusted message before it goes. The checks above are word lists
   and rules, so a wrong but harmless-looking message can go out, at most one a day.
 - Decisions made in the web console do not count, up or down. The house only
   counts taps it saw itself.
-- A compromised cloud could still forge an ordinary approval, as before. This adds
-  no new way to do that.
+- A compromised cloud could still forge an ordinary approval, as before. It could
+  also blur which messages the five approvals were for, but not answer the question.

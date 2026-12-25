@@ -27,6 +27,13 @@ AUTOMATION = {
         }
     ],
     "actions": [
+        # The helper holds one tap. Wait until the poller has taken the last one,
+        # or two quick taps would lose the first, which may be a "no".
+        {
+            "wait_template": f"{{{{ states('{config.APPROVAL_HELPER}') in ['', 'unknown'] }}}}",
+            "timeout": "00:02:00",
+            "continue_on_timeout": True,
+        },
         {
             "action": "input_text.set_value",
             "target": {"entity_id": config.APPROVAL_HELPER},

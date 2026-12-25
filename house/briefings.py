@@ -173,7 +173,7 @@ def _message(member: Member, action: dict, items: Any, rule: dict, tmap: scrub.T
     return text if facts else "", left_out      # nothing to say, so say nothing
 
 
-def _is_todays(run_id: str, today: date) -> bool:
+def is_todays(run_id: str, today: date) -> bool:
     """A run is named after its day. One that waited in the queue overnight says
     "today" and means yesterday. Hand-named test runs count as today's."""
     try:
@@ -187,7 +187,7 @@ def deliver(doc: dict[str, Any], policy: Policy, tmap: scrub.TokenMap) -> None:
     phone that cannot be reached does not cost the others theirs."""
     action, now, totals = doc.get("action") or {}, datetime.now(policy.tz), Counter()
     try:
-        if not _is_todays(str(doc.get("run_id", "")), now.date()):
+        if not is_todays(str(doc.get("run_id", "")), now.date()):
             print("[briefings] an older day's briefing, so only the lead got it")
             return
         roles = policy.raw["member_briefings"]["roles"]

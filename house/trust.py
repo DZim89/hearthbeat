@@ -57,8 +57,9 @@ def _rules(policy: Policy) -> dict[str, Any]:
 
 
 def _can_earn(kind: str, policy: Policy) -> bool:
-    return any(
-        kind == kind_of(k.get("action_type"), k.get("entity")) for k in _rules(policy).get("may_earn") or []
+    kinds = _rules(policy).get("may_earn")
+    return isinstance(kinds, list) and any(
+        isinstance(k, dict) and kind == kind_of(k.get("action_type"), k.get("entity")) for k in kinds
     )
 
 
@@ -66,32 +67,84 @@ def _until(row: dict[str, Any]) -> date:
     return date.fromisoformat(row["until"])
 
 
-def allows(action: dict[str, Any], policy: Policy, tmap: scrub.TokenMap, now: datetime) -> bool:
-    """Whether the house may send this one without asking. Every doubt is a no,
-    and a no only means that the lead is asked as usual."""
-    kind = kind_of(action.get("action_type"), action.get("entity"))
-    text = f"{action.get('title') or ''} {action.get('message') or ''}"
-    if not _can_earn(kind, policy) or policy.in_quiet_hours(now):
-        return False
-    if untrusted.scan(text) or untrusted.has_link(text) or briefings.is_private_matter(text):
-        return False
+def _is_trusted(kind: str, row: dict[str, Any], policy: Policy, now: datetime) -> bool:
+    return (
+        row.get("state") == "trusted"
+        and _can_earn(kind, policy)
+        and now.astimezone(policy.tz).date() < _until(row)
+    )
+
+
+def allows(doc: dict[str, Any], policy: Policy, tmap: scrub.TokenMap, now: datetime) -> bool:
+    """Whether the house may send this action document without asking. Every
+    doubt is a no, and a no only means that the lead is asked as usual."""
     try:
+        action, today = doc["action"], now.astimezone(policy.tz).date()
+        kind = kind_of(action["action_type"], action["entity"])
         row = _load().get(kind) or {}
-        today = now.astimezone(policy.tz).date()
-        return (
-            row.get("state") == "trusted"
-            and today < _until(row)
-            and (row.get("last_sent") or "") != today.isoformat()
+        if (
+            not _is_trusted(kind, row, policy, now)
+            or (row.get("last_sent") or "") >= today.isoformat()
+            or row.get("report")                    # first tell the lead about the last one
+            or policy.in_quiet_hours(now)
+            or not briefings.is_todays(str(doc.get("run_id", "")), today)
+        ):
+            return False
+        text = f"{action.get('title') or ''} {action['message']}"
+        return not any(                             # as the cloud wrote it, and as it will arrive
+            untrusted.scan(t) or untrusted.has_link(t) or briefings.is_private_matter(t)
+            for t in (text, scrub.rehydrate(text, tmap))
         )
-    except (OSError, ValueError, KeyError, TypeError):
+    except Exception:  # noqa: BLE001
         return False
 
 
-def mark_sent(action: dict[str, Any], policy: Policy, now: datetime) -> None:
-    """Before the send: a message that fails halfway still uses up today's one."""
+def was_sent(action_id: str) -> bool:
+    """Whether this very action already went out, or may have, without asking."""
+    try:
+        return any(row.get("last_id") == action_id for row in _load().values())
+    except (OSError, ValueError):
+        return False
+
+
+def mark_sending(action_id: str, action: dict[str, Any], policy: Policy, now: datetime) -> None:
+    """Before the send, so that whatever happens next, today's one is used up and
+    the lead hears about it. Raises if trust ended in the meantime."""
     data = _load()
-    data[kind_of(action["action_type"], action["entity"])]["last_sent"] = (
-        now.astimezone(policy.tz).date().isoformat())
+    kind = kind_of(action["action_type"], action["entity"])
+    if not _is_trusted(kind, data[kind], policy, now):
+        raise ValueError("no longer trusted")
+    data[kind].update(
+        last_sent=now.astimezone(policy.tz).date().isoformat(), last_id=action_id,
+        report={"message": str(action["message"])[:500], "sure": False})
+    _save(data)
+
+
+def mark_sent(action_id: str) -> None:
+    data = _load()
+    for row in data.values():
+        if row.get("last_id") == action_id and row.get("report"):
+            row["report"]["sure"] = True
+    _save(data)
+
+
+def reports() -> list[tuple[str, dict[str, Any]]]:
+    """(kind, notification) for each send that the lead has not heard about yet."""
+    out = []
+    for kind, row in _load().items():
+        if report := row.get("report"):
+            said = "Sent without asking" if report["sure"] else "This may have gone out without asking"
+            out.append((kind, {
+                "title": f"hearthbeat · sent to {kind.split(' ', 1)[1]}",
+                "message": f"{said}: “{report['message']}”",
+                "data": {"actions": [{"action": f"{STOP}{_id(kind)}", "title": "Ask me again"}]},
+            }))
+    return out
+
+
+def reported(kind: str) -> None:
+    data = _load()
+    data[kind].pop("report", None)
     _save(data)
 
 
@@ -135,15 +188,6 @@ def offer_message(kind: str, policy: Policy) -> dict[str, Any]:
     }
 
 
-def sent_message(action: dict[str, Any]) -> dict[str, Any]:
-    kind = kind_of(action["action_type"], action["entity"])
-    return {
-        "title": f"hearthbeat · sent to {action['entity']}",
-        "message": f"Sent without asking: “{action.get('message', '')}”",
-        "data": {"actions": [{"action": f"{STOP}{_id(kind)}", "title": "Ask me again"}]},
-    }
-
-
 def answer(tap: str, policy: Policy, now: datetime) -> str | None:
     """A tap on one of the buttons above. Returns what to say back, or None if
     the tap is not one of ours or no longer means anything."""
@@ -159,7 +203,7 @@ def answer(tap: str, policy: Policy, now: datetime) -> str | None:
         if row["state"] == "offered" and _can_earn(kind, policy):
             until = now.astimezone(policy.tz).date() + timedelta(days=int(_rules(policy)["lasts_days"]))
             row.update(state="trusted", until=until.isoformat(), last_sent="")
-        elif row["state"] != "trusted":
+        elif not _is_trusted(kind, row, policy, now):
             return None                             # an old button cannot bring trust back
         until = _until(row)                         # a second tap changes nothing
         said = (f"OK. I'll send messages to {person} without asking until {until:%B} {until.day}. "
