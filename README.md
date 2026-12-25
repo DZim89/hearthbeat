@@ -216,6 +216,10 @@ docs/       architecture, demo runbook, the HA automation
 - **The judge-mode mail verdict is hand-written.** The local model screen has no
   recording yet, so `fixtures/mail_screen.fixture.json` marks the one ordinary
   fixture email as clean. Any other email is held. The fixed rules run for real.
+- The per-person facts (`items`) in the recorded planner and reviser answers were
+  written by hand after the contest, and the recorded critic answer's plan hash was
+  updated to match. No live model has produced them yet. The code that decides
+  [who sees which fact](docs/BRIEFINGS.md) runs for real.
 - **The calendar conflict in the demo video was seeded** (soccer practice vs.
   dinner at Grandma's) so the story is legible on camera. The detection,
   planning, refusal, approval, and calendar write are all real and live.

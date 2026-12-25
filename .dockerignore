@@ -15,6 +15,7 @@ Markdown # Hearthbeat Taskmaster Winning Plan.docx
 .env.*
 house/.env
 config/token_map.local.json
+config/members.local.yaml
 *.pem
 *-key.json
 credentials*.json

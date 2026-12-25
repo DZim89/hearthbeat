@@ -1,0 +1,13 @@
+# Invented family, used by judge mode. The real file is config/members.local.yaml
+# on the house machine. It is gitignored: who is a child is nobody else's business.
+#
+# send: true         delivers to that phone. Anything else only writes a preview
+#                    to data/briefing_previews/ for an adult to look at.
+# later:             a role that starts on a date, for example a 16th birthday.
+members:
+  "[[P_DAD]]": { role: adult, notify_service: hearth_test, send: true }
+  "[[P_MOM]]": { role: adult, notify_service: hearth_test_mom, send: true }
+  "[[P_KID1]]": { role: child, notify_service: hearth_test_kid1, send: true, later: [{ from: 2030-05-01, role: teen }] }
+  "[[P_KID2]]": { role: child, notify_service: hearth_test_kid2, send: true }
+  "[[P_KID3]]": { role: child, notify_service: hearth_test_kid3, send: false }
+  "[[P_KID4]]": { role: child }
