@@ -21,13 +21,17 @@ from house.privacy_gateway import deep_scrub
 
 
 class AlreadySent(Exception):
-    """The mail went through; only moving its file failed."""
+    """The mail went through; only moving its file failed. Carries its id."""
+
+
+def _doc_id(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 def ingest_file(path: Path) -> None:
     raw = path.read_bytes()
     msg = BytesParser(policy=email_policy.default).parsebytes(raw)
-    doc_id = hashlib.sha256(raw).hexdigest()[:16]
+    doc_id = _doc_id(raw)
 
     # Raises when no local model gives a usable verdict: the file stays put and
     # is retried, exactly like an unusable PII pass.
@@ -70,7 +74,7 @@ def ingest_file(path: Path) -> None:
     try:
         mail_guard.shelve(path, "processed")
     except OSError as e:
-        raise AlreadySent(f"could not move the file: {e}") from e
+        raise AlreadySent(doc_id) from e
     print(
         f"[ingest] {path.name}: map_hits={map_hits} "
         f"gemma_spans={scrub_body.model_spans + scrub_subject.model_spans} tier={scrub_body.tier}"
@@ -84,20 +88,26 @@ def _wait_after(tries: int) -> float:
     return min(10 * 2 ** (tries - 1), 600)
 
 
-def ingest_waiting(retries: dict[str, tuple[int, float]], now: float) -> None:
-    """One pass over the folder. `retries` maps a path to (tries, not before)."""
+def ingest_waiting(retries: dict[str, tuple[int, float, str]], now: float) -> None:
+    """One pass over the folder. `retries` maps a path to (tries, not before,
+    id of the mail if it was already sent)."""
     for path in sorted(config.WATCH_DIR.glob("*.eml")):
-        tries, not_before = retries.get(str(path), (0, 0.0))
+        tries, not_before, sent = retries.get(str(path), (0, 0.0, ""))
         if now < not_before:
             continue
         try:
-            ingest_file(path)
+            if sent and sent == _doc_id(path.read_bytes()):
+                mail_guard.shelve(path, "processed")   # only the move is left to do
+            else:
+                sent = ""
+                ingest_file(path)
             retries.pop(str(path), None)
         except Exception as e:  # noqa: BLE001
             tries += 1
-            retries[str(path)] = (tries, now + _wait_after(tries))
+            sent = str(e) if isinstance(e, AlreadySent) else sent
+            retries[str(path)] = (tries, now + _wait_after(tries), sent)
             print(f"[ingest] a mail failed (try {tries}/{MAX_TRIES}): {type(e).__name__}: {e}")
-            if tries < MAX_TRIES or isinstance(e, AlreadySent):
+            if tries < MAX_TRIES or sent:
                 continue      # sent mail never goes to failed/: nobody has to read it
             try:
                 mail_guard.shelve(path, "failed")  # a person is told: held_notice()
@@ -109,7 +119,7 @@ def ingest_waiting(retries: dict[str, tuple[int, float]], now: float) -> None:
 def main() -> None:
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     print(f"[ingest] watching {config.WATCH_DIR}")
-    retries: dict[str, tuple[int, float]] = {}
+    retries: dict[str, tuple[int, float, str]] = {}
     while True:
         ingest_waiting(retries, time.monotonic())
         time.sleep(10)

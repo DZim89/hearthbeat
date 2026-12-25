@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types as genai_types
 
-from app import agent, tools
+from app import agent, runcontrol, tools
 
 
 def _response(*parts):
@@ -51,7 +51,7 @@ def test_later_agents_do_not_see_the_raw_mail_event():
     for later in (agent.make_planner(), policy_loop["critic"], policy_loop["reviser"]):
         assert later.include_contents == "none", later.name
         # They still check the plan against what was gathered (screened facts).
-        for key in ("{home_state}", "{calendar}", "{school_mail}", "{energy}"):
+        for key in ("{run_date}", "{home_state}", "{calendar}", "{school_mail}", "{energy}"):
             assert key in later.instruction, (later.name, key)
 
 
@@ -82,6 +82,11 @@ def test_unscreened_mail_is_counted_but_not_returned(monkeypatch):
     out = tools.read_school_mail()
     assert [m["subject"] for m in out["messages"]] == ["ok"]
     assert out["unscreened"] == 2
+
+
+def test_the_run_date_comes_from_the_run_itself():
+    assert runcontrol.run_date("2026-12-24") == "Thursday 2026-12-24"
+    assert runcontrol.run_date("demo").endswith(runcontrol.today_run_id())
 
 
 def test_unscreened_mail_does_not_crowd_out_screened_mail(monkeypatch):

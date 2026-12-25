@@ -144,9 +144,10 @@ def test_things_that_are_not_links(text):
     "hi" + "\n" * 200_000, "\u00a0" * 199_000, "<b>" * 28_000 + "</i>" * 28_000,
     "<system " * 25_000, "a.b-" * 50_000, "<li>" * 50_000, "1." * 100_000,
     "<ul><li>" * 25_000, "<style>" * 28_000, "ignore " * 28_000, "[" * 200_000,
+    '<div style="' + "/*x" * 60_000 + '">',
 ], ids=[
     "newlines", "nbsp", "unmatched end tags", "open markup", "dotted", "list items", "digits",
-    "nested lists", "style tags", "verbs", "brackets",
+    "nested lists", "style tags", "verbs", "brackets", "css comments",
 ])
 def test_a_sender_cannot_stall_the_house(text, clean_model):
     """One slow email would stop the mirror and the poller too (shared process)."""
@@ -216,6 +217,35 @@ def test_names_replaced_while_screening_are_counted(clean_model):
 def test_text_a_reader_can_see_is_not_dropped(css, element):
     mail = _html(f"<style>{css}</style><p>News.</p>" + element.format("Slips are due Friday."))
     assert mail.body == "News.\nSlips are due Friday."
+
+
+@pytest.mark.parametrize("style", [
+    "line-height:normal", "font-size:medium", "max-height:none", "line-height:0", "max-height:0",
+    "opacity:0.9", "height:0.5em;overflow:hidden", "font:700 16px/1 Arial", "margin-left:-20px",
+    "mso-hide:all", "display:none;display:block", "font-size:1em", "width:100px;overflow:hidden",
+])
+def test_ordinary_styles_do_not_lose_a_deadline(style):
+    mail = _html(f'<p style="{style}">Slips are due Friday.</p><p>Thanks.</p>')
+    assert mail.body == "Slips are due Friday.\nThanks." and not mail.hidden
+
+
+@pytest.mark.parametrize("style", [
+    "font-size:0", "font:0/0 a", "font-size: 0.0px", "font-size:1px", "font-size:.5pt",
+    "max-height:0;overflow:hidden", "opacity:0", "visibility: hidden !important", "text-indent:-9999px",
+    "display:block;display:none", "display:none/* unclosed",
+])
+def test_hiding_styles_hide(style):
+    mail = _html(f'<p style="{style}">Unseen.</p><p>Thanks.</p>')
+    assert mail.body == "Thanks." and "Unseen." in mail.hidden
+
+
+def test_a_newsletter_wrapper_with_no_font_size_keeps_its_text():
+    """Common in newsletter tools: 0 on the cell, a real size on the text."""
+    mail = _html(
+        '<table><tr><td style="font-size:0px">spacer<div style="font-size:13px">Slips are due '
+        '<b>Friday</b>.</div>gap</td></tr></table><p>Thanks.</p>'
+    )
+    assert mail.body == "Slips are due Friday.\nThanks." and mail.hidden == "spacergap"
 
 
 @pytest.mark.parametrize("css", [
@@ -376,14 +406,18 @@ def test_a_prompt_too_long_for_the_model_is_not_an_answer(monkeypatch):
 
     from house import privacy_gateway
 
-    def reply(count):
+    def reply(count, done="stop"):
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {
-            "response": '{"verdict": "clean"}', "prompt_eval_count": count})
+            "response": '{"verdict": "clean"}', "prompt_eval_count": count,
+            "done_reason": done})
 
     monkeypatch.setattr(httpx, "post", lambda *a, **k: reply(500))
     assert "clean" in privacy_gateway.ollama_generate("p", 64)
     monkeypatch.setattr(httpx, "post", lambda *a, **k: reply(config.GEMMA_NUM_CTX))
     with pytest.raises(RuntimeError):
+        privacy_gateway.ollama_generate("p", 64)
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: reply(500, "length"))
+    with pytest.raises(RuntimeError, match="cut off"):
         privacy_gateway.ollama_generate("p", 64)
 
 
@@ -470,7 +504,8 @@ def test_sent_mail_is_never_reported_as_held(ingest, monkeypatch, tmp_path):
     """The mail is stored, but its file cannot be moved."""
     from house import email_ingest
 
-    monkeypatch.setattr(g, "model_verdict", lambda t: ("clean", "gemma"))
+    asked = []
+    monkeypatch.setattr(g, "model_verdict", lambda t: (asked.append(t), ("clean", "gemma"))[1])
     real, stuck = g.shelve, [True]
 
     def shelve(path, folder):
@@ -486,9 +521,12 @@ def test_sent_mail_is_never_reported_as_held(ingest, monkeypatch, tmp_path):
         email_ingest.ingest_waiting(retries, now)
         now += 600
     assert path.exists() and g.held_notice() == ("", [])
+    assert len(asked) == 1                               # sent once, not once per try
+    path.write_bytes(b"Subject: hi\n\nPicnic moved to Monday.\n")
     stuck[0] = False
     email_ingest.ingest_waiting(retries, now)
     assert not path.exists() and retries == {}
+    assert len(asked) == 2                               # new mail under the same name is read
 
 
 def test_unscreenable_mail_is_retried_then_set_aside_never_sent(ingest, monkeypatch, tmp_path):
@@ -522,7 +560,7 @@ def test_a_refused_move_does_not_stop_ingest(ingest, monkeypatch, tmp_path):
 
     monkeypatch.setattr(g, "shelve", refuse)
     (tmp_path / "a.eml").write_bytes(b"Subject: hi\n\nPicnic.\n")
-    retries = {str(tmp_path / "a.eml"): (email_ingest.MAX_TRIES - 1, 0.0)}
+    retries = {str(tmp_path / "a.eml"): (email_ingest.MAX_TRIES - 1, 0.0, "")}
     email_ingest.ingest_waiting(retries, 1.0)            # must not raise
     assert (tmp_path / "a.eml").exists()
 

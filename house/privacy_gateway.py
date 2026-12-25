@@ -122,6 +122,8 @@ def ollama_generate(prompt: str, max_tokens: int = 512) -> str:
     # instructions are. An answer to half a question is no answer.
     if int(data.get("prompt_eval_count") or 0) >= config.GEMMA_NUM_CTX - max_tokens:
         raise RuntimeError("prompt did not fit the local model's context window")
+    if data.get("done_reason") == "length":
+        raise RuntimeError("the local model's answer was cut off")
     return data.get("response", "")
 
 

@@ -44,6 +44,16 @@ def today_run_id() -> str:
     return datetime.now(tz).strftime("%Y-%m-%d")
 
 
+def run_date(run_id: str) -> str:
+    """"Thursday 2026-12-24". From the run's own id, so a run resumed after
+    midnight still plans the day it was started for."""
+    try:
+        day = datetime.strptime(run_id[:10], "%Y-%m-%d")
+    except ValueError:
+        day = datetime.strptime(today_run_id(), "%Y-%m-%d")
+    return day.strftime("%A %Y-%m-%d")
+
+
 def _run_ref(run_id: str):
     return db().collection(RUNS).document(run_id)
 
@@ -200,6 +210,7 @@ async def execute_run(
         sessions = InMemorySessionService()
         seed: dict[str, Any] = {
             "run_id": run_id,
+            "run_date": run_date(run_id),  # later agents do not see the run message
             "trigger_source": trigger_source,
             "red_team": red_team,
         }

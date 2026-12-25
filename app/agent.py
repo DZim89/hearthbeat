@@ -86,7 +86,7 @@ def withhold_unsafe_facts(callback_context, llm_response):
 # including the raw read_school_mail result. The planner, critic and reviser get
 # their inputs through {state} in the instruction and nothing else.
 GATHERED_FACTS = (
-    "GATHERED FACTS\nHome: {home_state}\nCalendar: {calendar}\n"
+    "GATHERED FACTS\nDate of this run: {run_date}\nHome: {home_state}\nCalendar: {calendar}\n"
     "School mail: {school_mail}\nPresence/energy: {energy}"
 )
 

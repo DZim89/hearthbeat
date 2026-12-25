@@ -86,14 +86,10 @@ class Screened:
 
 # ---- reading the message ---------------------------------------------------
 
-_HIDING = re.compile(
-    r"display:none|visibility:hidden|mso-hide:all|(?:^|;)color:transparent"
-    r"|(?:font-size|opacity|max-height|max-width|line-height):0*(?:\.0+)?(?![.\d])"
-    r"|(?:^|;)(?:height|width):0(?![.\d])|(?:^|;)font:0(?![.\d])|font-size:[01]?(?:\.\d+)?px"
-    r"|(?:left|top|right|text-indent|margin-left):-\d{3,}|scale\(0\)|clip:rect\(0"
-)
-_BLOCK_STYLE = re.compile(r"display\s*:\s*(?:block|table|flex|grid|list-item)", re.IGNORECASE)
-_SHOWS = re.compile(r"display\s*:\s*(?!\s*none)|visibility\s*:\s*visible", re.IGNORECASE)
+_BLOCKS = ("block", "table", "flex", "grid", "list-item")
+_ZERO = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:px|pt|em|rem|%)?")
+_FAR_OFF = re.compile(r"-(?:999|\d{4,})")
+_SIZE = re.compile(r"(?:^| )(\d{0,6}\.?\d{1,6})(px|pt|em|rem|%)?(?![\w.])")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
 # Every other tag separates words. An inline tag may or may not ("<b>Ri</b>ley",
 # but also two spans styled as blocks), so it leaves a GAP, and _outgoing looks
@@ -114,9 +110,55 @@ _IMPLIED = {
 MAX_DEPTH = 250
 
 
-def _hides(css: str) -> bool:
-    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
-    return bool(_HIDING.search(re.sub(r"\s+", "", css).lower()))
+def _no_comments(css: str) -> str:
+    """One pass, so a mail full of unclosed comments cannot stall the house."""
+    first, *rest = css.split("/*")
+    return first + "".join(part.partition("*/")[2] for part in rest)
+
+
+def _declared(css: str) -> dict[str, str]:
+    """The last value given to each property."""
+    out = {}
+    for line in _no_comments(css).lower().split(";"):
+        name, _, value = line.partition(":")
+        out[name.strip()] = " ".join(value.replace("!important", " ").split())
+    return out
+
+
+def _hides(d: dict[str, str]) -> bool:
+    """Hides the element and everything in it. Only what is certain counts:
+    text wrongly called hidden is lost, text wrongly called visible is still
+    screened by the rules and the model."""
+    def zero(name: str) -> bool:
+        return bool(_ZERO.fullmatch(d.get(name, "")))
+
+    clipped = "hidden" in (d.get("overflow", "") + d.get("overflow-x", "") + d.get("overflow-y", ""))
+    return (
+        d.get("display") == "none"
+        or d.get("visibility") in ("hidden", "collapse")
+        or d.get("color") == "transparent"
+        or zero("opacity")
+        or clipped and any(map(zero, ("height", "width", "max-height", "max-width")))
+        or any(_FAR_OFF.match(d.get(x, "")) for x in ("left", "top", "right", "text-indent", "margin-left"))
+        or "scale(0)" in d.get("transform", "")
+        or d.get("clip", "").replace(" ", "").startswith("rect(0")
+    )
+
+
+def _shows(d: dict[str, str]) -> bool:
+    return d.get("display", "none") != "none" or d.get("visibility") == "visible"
+
+
+def _tiny_font(d: dict[str, str]) -> bool | None:
+    """Whether this style makes text too small to see; None if it says nothing.
+    Newsletters set font-size:0 on a wrapper and a real size inside it."""
+    if "font-size" not in d and "font" not in d:
+        return None
+    for m in _SIZE.finditer(d.get("font-size", d.get("font", "")).replace("/", " / ")):
+        size, unit = float(m[1]), m[2]
+        if unit or not size:             # skips the weight in "font: 700 16px"
+            return not size or unit in ("px", "pt") and size <= 1
+    return None if d.get("font-size") == "inherit" else False
 
 
 def _top_level_rules(css: str) -> list[tuple[str, str]]:
@@ -145,9 +187,9 @@ def _hidden_selectors(html: str) -> set[str]:
     rule for the same selector that shows it again wins."""
     names: set[str] = set()
     for block in re.findall(r"<style[^>]{0,200}>([^<]{0,50000})", html, re.IGNORECASE):
-        for selectors, body in _top_level_rules(re.sub(r"/\*.*?\*/", "", block, flags=re.DOTALL)):
-            hides, shows = _hides(body), _SHOWS.search(body)
-            if not hides and not shows:
+        for selectors, body in _top_level_rules(_no_comments(block)):
+            hides = _hides(_declared(body))
+            if not hides and not _shows(_declared(body)):
                 continue
             for x in selectors.split(","):
                 m = re.fullmatch(r"\s*([a-zA-Z][a-zA-Z0-9]{0,10})?([.#][\w-]+)\s*", x)
@@ -168,12 +210,16 @@ class _HtmlText(HTMLParser):
         self.hidden: list[str] = []
         self.too_deep = False
         self._names = hidden_names
-        self._stack: list[tuple[str, bool, bool]] = []    # tag, hides, is a block
+        # tag, hides, is a block, whether the text around it was too small to see
+        self._stack: list[tuple[str, bool, bool, bool]] = []
         self._hiding = 0
+        self._tiny = False
         self._code = 0            # inside script/style: markup, not text
 
     def _close(self, start: int) -> None:
-        for tag, hides, _ in self._stack[start:]:
+        if self._stack[start:]:
+            self._tiny = self._stack[start][3]
+        for tag, hides, *_ in self._stack[start:]:
             self._hiding -= hides
             self._code -= tag in ("script", "style")
         del self._stack[start:]
@@ -204,7 +250,8 @@ class _HtmlText(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
         self._close_implied(tag)
-        block = bool(_BLOCK_STYLE.search(a.get("style", "")))
+        style = _declared(a.get("style", ""))
+        block = style.get("display", "").startswith(_BLOCKS)
         self._separate(tag, block)
         if a.get("alt"):
             self.hidden.append(a["alt"] + "\n")
@@ -218,10 +265,12 @@ class _HtmlText(HTMLParser):
         hides = (
             tag in ("script", "style", "head", "template", "noscript", "title")
             or "hidden" in a
-            or bool(names & self._names and not _SHOWS.search(a.get("style", "")))
-            or _hides(a.get("style", ""))
+            or bool(names & self._names and not _shows(style))
+            or _hides(style)
         )
-        self._stack.append((tag, hides, block))
+        self._stack.append((tag, hides, block, self._tiny))
+        tiny = _tiny_font(style)
+        self._tiny = self._tiny if tiny is None else tiny
         self._hiding += hides
         self._code += tag in ("script", "style")
 
@@ -241,7 +290,7 @@ class _HtmlText(HTMLParser):
 
     def handle_data(self, data):
         if not self._code:
-            (self.hidden if self._hiding else self.visible).append(data)
+            (self.hidden if self._hiding or self._tiny else self.visible).append(data)
 
     def handle_comment(self, data):
         self.hidden.append(data + "\n")

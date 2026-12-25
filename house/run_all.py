@@ -19,6 +19,8 @@ from house import config
 def main() -> None:
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     if config.SIMULATED:
+        # On every start, even if handled before: the emulator's database starts
+        # empty each time while this folder's volume stays.
         for name in ("school_email.eml", "school_email_injected.eml"):
             src, dst = config.REPO_ROOT / "fixtures" / name, config.WATCH_DIR / name
             if src.exists() and not dst.exists():
