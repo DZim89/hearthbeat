@@ -15,7 +15,17 @@ from house import action_poller as poller
 from house import config, scrub, trust
 
 ROOT = Path(__file__).parent.parent
-POLICY = load_policy(ROOT / "config" / "policy.yaml")
+
+
+def _policy(path=None):
+    """The one in the repo lets nobody earn trust yet, because a message only reaches the lead."""
+    policy = load_policy(ROOT / "config" / "policy.yaml")
+    assert policy.raw["earned_trust"]["may_earn"] == []
+    policy.raw["earned_trust"]["may_earn"] = [{"action_type": "notify_family_member", "entity": "[[P_GRANDMA]]"}]
+    return policy
+
+
+POLICY = _policy()
 TMAP = scrub.load_map(ROOT / "fixtures" / "token_map.fixture.json")
 NOON = datetime(2027, 3, 3, 12, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
 GRANDMA = "[[P_GRANDMA]]"
@@ -67,7 +77,7 @@ class House:
     """The real poller against an in-memory cloud and phone."""
 
     def __init__(self, monkeypatch, tmp_path):
-        self.now, self.sent, self.taps, self.n = NOON, [], [], 0
+        self.now, self.sent, self.taps, self.n, self.buttons = NOON, [], [], 0, []
         self.db = {poller.ACTIONS: {}, poller.SLIPS: {}}
         self.phone_down = None                      # or the error it answers with
         self.lost_after = None                      # delivered, but the answer never comes back
@@ -79,6 +89,7 @@ class House:
                 return house.now.astimezone(tz)
 
         monkeypatch.setattr(poller, "datetime", Clock)
+        monkeypatch.setattr(poller, "load_policy", _policy)
         monkeypatch.setattr(config, "TRUST_PATH", tmp_path / "trust.json")
         monkeypatch.setattr(config, "POLLER_LOCK", tmp_path / "poller.lock")
         monkeypatch.setattr(config, "TOKEN_MAP_PATH", ROOT / "fixtures" / "token_map.fixture.json")
@@ -98,6 +109,7 @@ class House:
         if self.phone_down:
             raise self.phone_down
         self.sent.append(data)
+        self.buttons += [b["action"] for b in data.get("data", {}).get("actions", [])]
         if self.lost_after and self.lost_after in data["title"]:
             raise httpx.ReadTimeout("slow")
 
@@ -110,7 +122,7 @@ class House:
         run_id = run_id or f"{self.now.astimezone(NOON.tzinfo).date()}"
         key = f"a{self.n}"
         self.db[poller.ACTIONS][key] = {
-            "status": "awaiting_approval", "sensitive": True, "run_id": run_id, "action": {
+            "status": "awaiting_approval", "sensitive": True, "run_id": run_id, "created_at": self.now, "action": {
                 "action_type": "notify_family_member", "entity": target, "message": text,
                 "sensitive": True, "why": "w"}}
         self.db[poller.SLIPS][key] = {"status": "pending", "action_id": key, "target": target, "message": text,
@@ -123,7 +135,8 @@ class House:
         return key
 
     def tap(self, value):
-        self.taps.append(value)
+        """The id of a slip stands for the button on the last question about it."""
+        self.taps.append(next((b for b in reversed(self.buttons) if b.startswith(f"{value}~")), value))
         self.cycle()
 
     def approve(self, times=1):
@@ -250,7 +263,7 @@ def test_it_runs_out_and_can_be_earned_again(house):
 def test_some_messages_are_always_asked_about(house, text):
     house.trusted()
     assert house.status(house.message(text)) == "awaiting_approval" and house.titled("permission slip")
-    assert not house.titled("→") and not house.titled("sent to")
+    assert not house.titled("draft for") and not house.titled("sent to")
 
 
 def test_one_a_day_and_never_in_quiet_hours(house):
@@ -288,10 +301,11 @@ def test_the_day_is_the_households_day_not_utc(house):
     assert house.status(house.message()) == "awaiting_approval"
 
 
-def test_a_message_from_an_older_day_is_asked_about(house):
+def test_a_message_from_another_day_never_goes_by_itself(house):
     house.trusted()
-    for run_id in ("2027-03-01", "manual-dinner", "2027-03-04"):
-        assert house.status(house.message("Pick up at 3 today?", run_id=run_id)) == "awaiting_approval"
+    for run_id in ("2027-03-01", "2027-03-04"):         # too old to ask about, or a clock that is wrong
+        assert house.status(house.message("Pick up at 3 today?", run_id=run_id)) == "refused_by_house"
+    assert house.status(house.message("Pick up at 3 today?", run_id="manual-dinner")) == "awaiting_approval"
     assert house.status(house.message(run_id="2027-03-03")) == "done"
 
 
@@ -318,11 +332,11 @@ def test_a_typo_in_the_policy_means_asking(house, monkeypatch, may_earn):
 
 def test_a_send_with_no_answer_is_reported_as_unsure_and_not_repeated(house):
     house.trusted()
-    house.lost_after = "→"
+    house.lost_after = "draft for"
     key = house.message()
     house.lost_after = None
     house.cycle(3)
-    assert len(house.titled("→")) == 1 and house.status(key) == "failed"
+    assert len(house.titled("draft for")) == 1 and house.status(key) == "failed"
     [report] = house.titled("sent to")
     assert report["message"].startswith("This may have gone out without asking")
 
@@ -352,14 +366,14 @@ def test_a_requeued_send_is_not_sent_again(house):
     house.now += timedelta(days=1)
     house.db[poller.ACTIONS][key]["status"] = "approved"        # the poller died before "done" was saved
     house.cycle()
-    assert house.status(key) == "done" and len(house.titled("→")) == 1
+    assert house.status(key) == "done" and len(house.titled("draft for")) == 1
 
 
 def test_when_the_file_cannot_be_written_it_asks(house, monkeypatch):
     house.trusted()
     monkeypatch.setattr(trust, "_save", lambda data: (_ for _ in ()).throw(OSError("full")))
     assert house.status(house.message()) == "awaiting_approval"
-    assert house.titled("permission slip") and not house.titled("→")
+    assert house.titled("permission slip") and not house.titled("draft for")
 
 
 def _together(*jobs):
@@ -384,7 +398,8 @@ def test_two_pollers_count_a_tap_once_and_lose_none(house, monkeypatch):
     house.approve(2)
     keys = [house.queue(), house.queue()]
     house.cycle(1)
-    bridge = [f"HEARTH_APPROVE_{k}" for k in keys]                      # Home Assistant's own queue
+    taps = [next(b for b in house.buttons if b.startswith(f"HEARTH_APPROVE_{k}~")) for k in keys]
+    bridge = list(taps)                                                 # Home Assistant's own queue
     slot, clear = {"tap": bridge.pop(0)}, []
 
     def call(domain, service, data):
@@ -396,7 +411,7 @@ def test_two_pollers_count_a_tap_once_and_lose_none(house, monkeypatch):
     monkeypatch.setattr(poller.ha, "get_state", lambda e: (time.sleep(0.02), {"state": slot["tap"]})[1])
     monkeypatch.setattr(poller.ha, "call_service", call)
     assert _together(poller.cycle, poller.cycle, poller.cycle) == [None] * 3
-    assert clear == [f"HEARTH_APPROVE_{k}" for k in keys]
+    assert clear == taps
     assert json.loads(config.TRUST_PATH.read_text())[KIND]["in_a_row"] == 4
 
 
@@ -414,10 +429,12 @@ def test_a_report_in_another_poller_does_not_undo_a_stop(house, monkeypatch):
     assert row["state"] == "declined" and "report" not in row
 
 
-def test_a_long_message_still_fits_a_notification(house):
+def test_a_message_too_long_to_show_is_not_sent_even_with_trust(house):
     house.trusted()
-    house.message("Dinner. " * 700)
-    assert len(house.titled("sent to")[0]["message"]) < 600
+    assert house.status(house.message("Dinner. " * 90)) == "refused_by_house"
+    assert not house.titled("sent to") and "too long to check" in house.sent[-1]["message"]
+    house.message("Dinner. " * 70)
+    assert "Dinner. " * 70 in house.titled("sent to")[0]["message"]         # the report is not cut either
 
 
 def test_the_cloud_cannot_claim_trust(house):

@@ -145,9 +145,13 @@ locally**, re-validates against the same `config/policy.yaml` (the third
 enforcement of the same default-deny whitelist), and executes in Home
 Assistant. Anything targeting a person stops at a `permission_slip` until a
 human taps Approve on an HA companion-app notification; on approval the
-drafted message is released to the configured household notification channel
-(hearthbeat does not message the recipient directly). Human approval also
-lifts quiet-hours for that action, because a tap is consent.
+drafted message comes back to the lead's phone as a draft to forward
+(hearthbeat does not message the recipient directly). The phone shows the whole
+message, and one that does not fit is not offered. Human approval also
+lifts quiet-hours for that action, because a tap is consent. A plan counts for
+its own day: an older approval or action does nothing. What went out is kept in
+a file in the house (`house/outbox.py`), so a dropped connection neither loses a
+message without a word nor sends it twice.
 
 ## Required tech, mapped
 

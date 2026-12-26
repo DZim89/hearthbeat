@@ -79,6 +79,8 @@ AHEAD_PATH = Path(
     or (REPO_ROOT / "fixtures" / "ahead.fixture.yaml" if SIMULATED else REPO_ROOT / "config" / "ahead.local.yaml")
 )
 AHEAD_STATE_PATH = Path(os.environ.get("AHEAD_STATE_PATH", REPO_ROOT / "data" / "ahead.json"))
+# What was already sent, so that a lost connection does not send it twice (house/outbox.py).
+OUTBOX_PATH = Path(os.environ.get("OUTBOX_PATH", REPO_ROOT / "data" / "outbox.json"))
 POLLER_LOCK = REPO_ROOT / "data" / "poller.lock"
 PREVIEW_DIR = Path(os.environ.get("PREVIEW_DIR", REPO_ROOT / "data" / "briefing_previews"))
 
@@ -115,7 +117,7 @@ GATEWAY_TIMEOUT_S = int(os.environ.get("GATEWAY_TIMEOUT_S", "240"))
 
 
 def refuse_save_only() -> None:
-    """The poller tells the cloud that a message is done. With SAVE_ONLY on nobody
-    got it, so in a real house it does not run at all."""
+    """The poller tells the cloud that a message is done. With SAVE_ONLY on nobody got it, and
+    the two programs that upload would send something. In a real house none of them run."""
     if SAVE_ONLY and not SIMULATED:
         raise SystemExit("SAVE_ONLY is on, so nothing would be sent. To look at the house: python -m house.look")

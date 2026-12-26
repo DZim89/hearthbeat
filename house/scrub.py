@@ -75,6 +75,12 @@ class TokenMap:
         ]
         return sorted(pairs, key=lambda p: len(p[0]), reverse=True)
 
+    def short_names(self) -> list[tuple[str, str]]:
+        """(alias, token) pairs of people whose name is too short to look for inside other words."""
+        return [(a, t) for a, t in self.aliases()
+                if 2 <= len(a) < SUBSTRING_MIN_LEN and unicodedata.normalize("NFC", a).isalpha() and any(
+                    e.token == t and e.kind == "person" for e in self.entries)]
+
     def tokens(self) -> frozenset[str]:
         return frozenset(e.token for e in self.entries)
 
@@ -131,6 +137,70 @@ def _alias_regex(alias: str, gap: str = "") -> re.Pattern:
     )
 
 
+# What a short name with one letter more can also be: "Ha" and "has", "Tim" and "time".
+_NOT_A_NAME = frozenset(
+    "as does has is its less miss pass plus this thus us was yes arts kits "
+    "alexa all auto bath beam bean bear beat bend bent call calm card care cars cart done even ever find fine gate "
+    "gust half hall jobs join lamp land lane last lead leaf leak left lens list live lock logs loud mail main mark "
+    "math mode need nest path plan play pool port rain robe robo roof room salt same star start tank time tone tune "
+    "vane wall wash west wind wine wing".split())
+# "media_player.sams_tv" or "sams_tv", but not a key of our own snapshot, like "friendly_name":
+_ID = re.compile(r"(?<![A-Za-z0-9_.])(?:[A-Za-z0-9_]+\.)?[A-Za-z0-9_]+(?![A-Za-z0-9_.]|\"\s*:)"
+                 r"|(?<![A-Za-z0-9_.])[A-Za-z0-9_]+\.[A-Za-z0-9_]+")
+
+
+def _one_letter_more(alias: str) -> re.Pattern:
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(alias)}[a-z](?:\d[a-z0-9]*)?(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _short_names(text: str, tmap: TokenMap, gap: str = "") -> tuple[str, int]:
+    """Short names with something glued on: "Sams", "sam2", "sam15pro", "SamsHomePod", and in
+    an id also with one letter more, like "person.samh". A longer tail of letters is left,
+    because "Sam" would then take "Samsung" too, and so are common words."""
+    hits, g = 0, f"{re.escape(gap)}*" if gap else ""
+    for alias, token in tmap.short_names():
+        title = alias[:1].upper() + alias[1:].lower()
+        plain = re.compile(rf"(?<![A-Za-z0-9]){_spelled(alias, gap)}{g}(?:s?\d[A-Za-z0-9]*|s(?![A-Za-z0-9]))", re.IGNORECASE)
+        camel = re.compile(rf"(?:{_spelled(title, gap)}|(?<![A-Za-z0-9]){_spelled(alias.lower(), gap)}(?={g}s?[A-Z]))"
+                           rf"(?:{g}s)?(?![a-z\u00df-\u00ff])")
+        in_id = _one_letter_more(alias)
+
+        def put(m: re.Match) -> str:
+            nonlocal hits
+            if m.group(0).lower() in _NOT_A_NAME:
+                return m.group(0)
+            hits += 1
+            return token  # noqa: B023 (used at once)
+
+        def each_id(m: re.Match) -> str:
+            domain, dot, name = m.group(0).rpartition(".")
+            return domain + dot + in_id.sub(put, name) if dot or "_" in name else m.group(0)  # noqa: B023
+
+        for change in (lambda t: plain.sub(put, t), lambda t: camel.sub(put, t),  # noqa: B023
+                       lambda t: _ID.sub(each_id, t)):
+            text = _outside_tokens(text, change)
+    return text, hits
+
+
+def scrub_label(text: str, tmap: TokenMap) -> str:
+    """The name of a device or a person in Home Assistant. It often repeats the id,
+    so here a short name may have one letter more as well ("Samh")."""
+    text = apply_map(text, tmap)[0]
+    for alias, token in tmap.short_names():
+        rx = _one_letter_more(alias)
+        text = _outside_tokens(text, lambda t: rx.sub(  # noqa: B023
+            lambda m: m.group(0) if m.group(0).lower() in _NOT_A_NAME else token, t))  # noqa: B023
+    return text
+
+
+def cut(text: str, limit: int) -> str:
+    """At most `limit` letters, and never half a token."""
+    for m in TOKEN_RE.finditer(text):
+        if m.start() < limit < m.end():
+            limit = m.start()
+    return text[:limit]
+
+
 def _outside_tokens(text: str, transform) -> str:
     """Apply transform only to the segments of text that are not [[TOKEN]]s —
     an alias like 'Dad' must never match inside its own token [[P_DAD]]."""
@@ -149,6 +219,16 @@ def apply_map(text: str, tmap: TokenMap, gap: str = "") -> tuple[str, int]:
 
     `gap` is a marker the caller left where words may or may not be separate
     (see house/mail_guard.py); a name is found on either reading."""
+    hits = 0
+    for _ in range(5):      # a name that was taken out can leave the next one standing alone: "SamJo"
+        text, more = _apply_once(text, tmap, gap)
+        hits += more
+        if not more:
+            break
+    return text, hits
+
+
+def _apply_once(text: str, tmap: TokenMap, gap: str) -> tuple[str, int]:
     hits = 0
     for real, pseudo in tmap.entity_pairs():
         if real in text:
@@ -176,7 +256,8 @@ def apply_map(text: str, tmap: TokenMap, gap: str = "") -> tuple[str, int]:
             return segment
 
         text = _outside_tokens(text, _sub2)
-    return text, hits
+    text, more = _short_names(text, tmap, gap)
+    return text, hits + more
 
 
 def rehydrate(text: str, tmap: TokenMap) -> str:
@@ -273,6 +354,8 @@ def assert_clean(text: str, tmap: TokenMap) -> None:
     for alias, _token in tmap.substring_aliases():
         if alias.lower() in lowered:
             raise ScrubLeakError(f"person name survived scrub as substring (len={len(alias)})")
+    if _short_names(stripped, tmap)[1]:
+        raise ScrubLeakError("a short person name survived scrub, glued to something")
 
 
 def _hash(salt: str, phrase: str) -> str:
@@ -305,6 +388,9 @@ def salted_alias_hashes(tmap: TokenMap) -> list[str]:
             if alias.strip().lower() in _PER_WORD_STOPWORDS:
                 continue
             out.add(_hash(tmap.salt, alias))
+            if (entry.kind == "person" and 2 <= len(alias) < SUBSTRING_MIN_LEN
+                    and unicodedata.normalize("NFC", alias).isalpha() and f"{alias.lower()}s" not in _NOT_A_NAME):
+                out.add(_hash(tmap.salt, f"{alias}s"))      # "Sams dentist"
             words = alias.split()
             if entry.kind == "person" and len(words) > 1:
                 for w in words:

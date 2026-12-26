@@ -263,8 +263,8 @@ def test_the_poller_briefs_the_family_after_the_lead(house, monkeypatch):
     monkeypatch.setattr(poller, "db", lambda: doc)
     monkeypatch.setattr(poller.mail_guard, "held_notice", lambda: ("", []))
     monkeypatch.setattr(poller.ha, "call_service", lambda d, s, data: order.append(s))
-    poller._execute("x", DOC, TMAP)
-    assert order[:2] == [config.NOTIFY_SERVICE, "done"] and "hearth_test_kid1" in order[2:]
+    poller._execute("x", {**DOC, "created_at": datetime.now().astimezone()}, TMAP)
+    assert order[0] == config.NOTIFY_SERVICE and "hearth_test_kid1" in order and order[-1] == "done"
 
 
 # ---- from the plan to the house --------------------------------------------

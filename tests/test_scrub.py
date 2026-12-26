@@ -1,6 +1,7 @@
 """The privacy floor gets the hardest tests in the repo."""
 
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -193,3 +194,76 @@ def test_map_file_shape_validated(tmp_path):
     ]}))
     with pytest.raises(ValueError):
         scrub.load_map(bad)
+
+
+# ---- short names, glued to something ----------------------------------------
+
+@pytest.mark.parametrize("text, out", [
+    ("media_player.sams_homepod", "media_player.[[P_KID4]]_homepod"),
+    ("Sams HomePod", "[[P_KID4]] HomePod"),
+    ("SamsHomePod SamHomepod", "[[P_KID4]]HomePod [[P_KID4]]Homepod"),
+    ("iPhoneSam TVSam", "iPhone[[P_KID4]] TV[[P_KID4]]"),
+    ("person.samh", "person.[[P_KID4]]"),
+    ("Sams dentist, SAMS bag", "[[P_KID4]] dentist, [[P_KID4]] bag"),
+    ("sam2 and sams_2_tab and sam1_tab", "[[P_KID4]] and [[P_KID4]]_2_tab and [[P_KID4]]_tab"),
+    ("device_tracker.sam15pro media_player.sam2tv", "device_tracker.[[P_KID4]] media_player.[[P_KID4]]"),
+    ("samPhone samsTV sam2nd", "[[P_KID4]]Phone [[P_KID4]]TV [[P_KID4]]"),
+    ("samJordan SamSam", "[[P_KID4]][[P_KID2]] [[P_KID4]][[P_KID4]]"),
+    ("alexa_kitchen, notes_same_day", None), ("the same time as Same Day, Samsung", None), ("media_player.samsung_tv", None), ("Alexish weather", None),
+])
+def test_short_names_glued_to_something(tmap, text, out):
+    got, hits = scrub.apply_map(text, tmap)
+    assert got == (out or text) and bool(hits) == bool(out)
+    assert scrub.apply_map(got, tmap) == (got, 0)
+    scrub.assert_clean(got, tmap)
+    if out:
+        with pytest.raises(scrub.ScrubLeakError):
+            scrub.assert_clean(text, tmap)
+
+
+def test_a_short_name_does_not_eat_words_or_our_own_keys():
+    names = ["Nam", "Thi", "Ha", "Tex", "Tod", "Les", "Tim", "Don", "Al"]
+    tmap = scrub.TokenMap(1, "s", [scrub.MapEntry("[[P_N]]", "person", names)])
+    text = json.dumps({"friendly_name": "this has less", "media_title": "", "input_text.hearthbeat": "todo.list",
+                       "sensor.screen_time": "chores_done"})
+    assert scrub.apply_map(text, tmap) == (text, 0)
+    assert scrub.scan_hashed("this has less", "s", set(scrub.salted_alias_hashes(tmap))) == 0
+
+
+def test_the_second_check_knows_the_added_s(tmap):
+    hashes = set(scrub.salted_alias_hashes(tmap))
+    assert scrub.scan_hashed("Sams dentist", tmap.salt, hashes) == 1
+    assert scrub.scan_hashed("moms and dads at the same time", tmap.salt, hashes) == 0
+
+
+def test_what_apply_map_made_always_passes(tmap):
+    rng, parts = random.Random(7), ["sam", "Sam", "SAM", "jordan", "Alex", "s", "S", "x", "2", "_", ".", " ", "-", "TV", "dad", "[[P_KID1]]"]
+    for _ in range(3000):
+        text = "".join(rng.choices(parts, k=rng.randint(2, 7)))
+        out, _ = scrub.apply_map(text, tmap)
+        scrub.assert_clean(out, tmap)
+        assert scrub.apply_map(out, tmap) == (out, 0)
+
+
+def test_a_cut_leaves_no_half_token():
+    assert scrub.cut("ask [[P_KID1]] now", 8) == "ask " and scrub.cut("ask [[P_KID1]] now", 14) == "ask [[P_KID1]]"
+
+
+def test_what_the_house_uploads(monkeypatch):
+    from house import config, ha, privacy_gateway, snapshot_mirror
+    monkeypatch.setattr(config, "TOKEN_MAP_PATH", FIXTURE_MAP)
+    monkeypatch.setattr(privacy_gateway, "detect_pii", lambda text: ([], "test"))
+    monkeypatch.setattr(ha, "get_states", lambda: [
+        {"entity_id": e, "state": s, "attributes": {"friendly_name": f}} for e, s, f in (
+            ("person.samh", "Oakridge Middle", "Samh"), ("person.jordan", "home", "Jordan"),
+            ("person.riley", "not_home", "Riley"), ("media_player.sams_homepod", "idle", "Samh HomePod"),
+            ("person.sam", "home", "Sam"), ("device_tracker.energy_van", "Oakridge Middle", "Van"))])
+    monkeypatch.setattr(config, "SNAPSHOT_PREFIXES", ("media_player.", "person.", "calendar.", "device_tracker."))
+    monkeypatch.setattr(ha, "get_calendar_events", lambda *a: [
+        {"summary": "Sams dentist", "description": "x" * 194 + " Riley " + "y" * 9000}])
+    snap = snapshot_mirror.build_snapshot()
+    assert snap["presence"] == {"person.[[P_KID4]]": "elsewhere", "person.[[P_KID4]]_2": "home",
+                                "person.[[P_KID2]]": "home", "person.[[P_KID1]]": "not_home"}
+    assert snap["energy"] == {"device_tracker.energy_van": "elsewhere"}
+    assert snap["calendar"][0]["description"] == "x" * 194 + " "
+    assert not any(word in json.dumps(snap).lower() for word in ("sam", "ril", "oakridge"))

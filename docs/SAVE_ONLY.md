@@ -51,5 +51,4 @@ Titles from the calendar and from what is playing go to the local model, which i
   Assistant. With the switch off each one arrives. With it on none does, and the file holds the same messages in the
   same order. Another test fails if a new file in `house/` imports something that can open a connection.
 
-The switch is about Home Assistant. `house.snapshot_mirror` and `house.email_ingest`, when started by themselves, still
-write to the cloud, because that is all they do.
+`house.snapshot_mirror` and `house.email_ingest`, which only upload, do not start either while the switch is on.

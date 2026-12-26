@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from house import action_poller, config, scrub
+from app.policy import load_policy
+from house import action_poller, config, outbox, scrub
 
+TODAY = f"{datetime.now(load_policy(config.REPO_ROOT / 'config' / 'policy.yaml').tz):%Y-%m-%d}"
 FIXTURE_MAP = Path(__file__).parent.parent / "fixtures" / "token_map.fixture.json"
 
 
@@ -84,6 +87,7 @@ def test_forged_sensitive_false_still_requires_verified_slip(poller_env):
     tmap, fake_db, ha_calls, emitted = poller_env
     doc = {
         "status": "approved",
+        "run_id": TODAY,
         "sensitive": False,  # forged by compromised cloud
         "action": {
             "action_type": "notify_family_member",
@@ -109,6 +113,7 @@ def test_forged_slip_decided_via_is_refused(poller_env):
     tmap, fake_db, ha_calls, _ = poller_env
     doc = {
         "status": "approved",
+        "run_id": TODAY,
         "sensitive": True,
         "action": {
             "action_type": "notify_family_member",
@@ -132,6 +137,7 @@ def test_forged_ha_domain_service_ignored_in_favor_of_local_policy(poller_env):
     tmap, fake_db, ha_calls, emitted = poller_env
     doc = {
         "status": "approved",
+        "run_id": TODAY,
         "sensitive": False,
         "ha_domain": "lock",       # forged by compromised cloud
         "ha_service": "unlock",    # forged by compromised cloud
@@ -163,6 +169,7 @@ def test_verified_slip_executes_with_rehydrated_tokens(poller_env):
     tmap, fake_db, ha_calls, emitted = poller_env
     doc = {
         "status": "approved",
+        "run_id": TODAY,
         "sensitive": True,
         "action": {
             "action_type": "notify_family_member",
@@ -174,6 +181,7 @@ def test_verified_slip_executes_with_rehydrated_tokens(poller_env):
     }
     fake_db.actions["act-4"] = dict(doc)
     fake_db.slips["act-4"] = {"status": "approved", "decided_via": "ha_mobile"}
+    outbox.asking("act-4", doc["action"], datetime.now().astimezone())
 
     action_poller._execute("act-4", doc, tmap)
 
@@ -192,6 +200,7 @@ def test_unlisted_action_type_refused_without_ha_call(poller_env):
     tmap, fake_db, ha_calls, _ = poller_env
     doc = {
         "status": "approved",
+        "run_id": TODAY,
         "sensitive": False,
         "ha_domain": "lock",
         "ha_service": "unlock",

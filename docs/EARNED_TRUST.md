@@ -4,6 +4,10 @@ Added after the contest entry (tag `submission-2026-08-31`), as stage 3 of "What
 next". Approving the same kind of message every day gets old. After five
 approvals in a row, Hearthbeat asks once whether it may send that kind by itself.
 
+**Switched off for now.** A message for Grandma reaches only the lead's phone, as a draft to forward, so
+"sent without asking" would not be true. `may_earn` in `config/policy.yaml` is empty until messages can reach
+the person themselves. The rest of this page is how it works once a kind is listed there.
+
 ## How it works
 
 1. A "kind" is one action to one person, like a message to Grandma. Only the kinds

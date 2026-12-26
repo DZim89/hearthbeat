@@ -5,15 +5,19 @@
                          history/timing corroborate cron origin.
   POST /trigger        — manual/filming/judge entrypoint; labeled manual, and a
                          manual RESUME of a scheduled run renders as mixed provenance.
-  GET  /missioncontrol — public read-only dashboard (token-space data only).
+  GET  /missioncontrol — public read-only dashboard: counts, stages, refusals.
+  GET  /missioncontrol/full — the same with what it says about the day. Needs a password.
   GET  /slip/{id}      — console approval standby path (token-gated).
   GET  /health
 """
 
 from __future__ import annotations
 
+import base64
+import hmac
 import html
 import os
+from collections import Counter
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -22,6 +26,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from datetime import datetime, timedelta, timezone
 
 from app import ledger, runcontrol
+from app.policy import load_policy
 from app.stores import ACTIONS, RUNS, SLIPS, db, is_simulated
 
 api = FastAPI(title="hearthbeat", docs_url=None, redoc_url=None)
@@ -57,6 +62,22 @@ def _verify_trigger_token(request: Request) -> None:
     expected = os.environ.get("HEARTH_TRIGGER_TOKEN", "")
     if not expected or request.headers.get("x-hearth-token") != expected:
         raise HTTPException(403, "bad or missing X-Hearth-Token")
+
+
+def _verify_viewer(request: Request) -> None:
+    """The browser asks for it (any user name). Not the trigger token, because a browser keeps what it
+    is given here, and that one can start runs and approve messages. No password set: nobody gets in."""
+    if is_simulated():
+        return  # judge mode: a made-up family
+    expected, given = os.environ.get("HEARTH_VIEW_PASSWORD", ""), ""
+    kind, _, value = request.headers.get("authorization", "").partition(" ")
+    if kind.lower() == "basic":
+        try:
+            given = base64.b64decode(value, validate=True).decode("utf-8").partition(":")[2]
+        except ValueError:
+            pass
+    if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
+        raise HTTPException(401, "password needed", headers={"WWW-Authenticate": 'Basic realm="hearthbeat"'})
 
 
 def _require_valid_egress_config() -> None:
@@ -122,7 +143,8 @@ async def index() -> RedirectResponse:
 
 
 # ---------------------------------------------------------------------------
-# Mission Control — public, read-only, token-space-only by construction.
+# Mission Control — read-only. Tokens hide who, but not that nobody is home until
+# six, so what anyone can open says what the system did and nothing about the day.
 # ---------------------------------------------------------------------------
 
 _STYLE = """
@@ -188,8 +210,48 @@ def _within_run_window(doc: dict, started_at, ended_at, *, skew_s: int = 10) -> 
     return (started_at - skew) <= ts <= (end + skew)
 
 
+def _known(value: Any, allowed: Any) -> str:
+    """The model can write anything into these fields, so the public page shows only words we know."""
+    return str(value) if value in allowed else "other"
+
+
 @api.get("/missioncontrol", response_class=HTMLResponse)
 async def missioncontrol(run: str | None = Query(default=None)) -> str:
+    return _page(run, full=is_simulated())
+
+
+@api.get("/missioncontrol/full")
+async def missioncontrol_full(request: Request, run: str | None = Query(default=None)) -> HTMLResponse:
+    _verify_viewer(request)
+    return HTMLResponse(_page(run, full=True), headers={"Cache-Control": "no-store"})
+
+
+_STATUSES = ("approved", "awaiting_approval", "claimed", "done", "denied", "failed", "refused_by_house",
+             "pending", "notified", "expired", "unsure")
+
+
+def _public_part(actions: list[dict], slips: list[dict], denials: list) -> str:
+    types = load_policy(os.environ.get("POLICY_FILE", "config/policy.yaml")).raw.get("actions") or {}
+
+    def rows(pairs: list[tuple[str, str]], columns: int = 3) -> str:
+        return "".join(f"<tr><td>{html.escape(a)}</td><td>{html.escape(b)}</td><td>{n}</td></tr>"
+                       for (a, b), n in sorted(Counter(pairs).items())
+                       ) or f"<tr><td colspan={columns} class=muted>none</td></tr>"
+
+    acts = rows([(_known((a.get("action") or {}).get("action_type"), types),
+                  _known(a.get("status"), _STATUSES)) for a in actions])
+    asks = rows([(_known(s.get("action_type"), types), _known(s.get("status"), _STATUSES)) for s in slips])
+    # A rule can end in what the model asked for, like "unlisted_action_type:front_door_unlock".
+    refused = rows([(str(d.get("rule")).partition(":")[0], str(d.get("stage")))
+                    for d in denials if isinstance(d, dict)])
+    head = "<th>status</th><th>count</th></tr>"
+    return f"""<p class=muted>What the plan says is not shown here. It is the family's day.</p>
+<h2>Actions</h2><table><tr><th>action</th>{head}{acts}</table>
+<h2>Permission slips</h2><table><tr><th>action</th>{head}{asks}</table>
+<h2>Policy denials (red team lands here)</h2><table><tr><th>rule</th><th>stage</th><th>count</th></tr>{refused}</table>"""
+
+
+def _page(run: str | None, full: bool) -> str:
     run_id = run or runcontrol.today_run_id()
     snap = db().collection(RUNS).document(run_id).get()
     data = (snap.to_dict() or {}) if snap.exists else {}
@@ -244,6 +306,14 @@ async def missioncontrol(run: str | None = Query(default=None)) -> str:
         f"<td>{e(str(s.get('status')))}</td><td class=muted>{e(str(s.get('message', '')))[:100]}</td></tr>"
         for s in slips
     ) or "<tr><td colspan=4 class=muted>none</td></tr>"
+    detail = f"""<h2>Day summary</h2><pre>{e(str(data.get('summary', '— pipeline has not planned yet —')))}</pre>
+<h2>Morning briefing (token space — known family aliases are tokenized house-side)</h2>
+<pre>{e(str(data.get('briefing_md', '—')))}</pre>
+<h2>Actions</h2><table><tr><th>action</th><th>entity</th><th>status</th><th>needs human</th><th>why</th></tr>{action_rows}</table>
+<h2>Permission slips</h2><table><tr><th>action</th><th>target</th><th>status</th><th>message</th></tr>{slip_rows}</table>
+<h2>Policy denials (red team lands here)</h2><table><tr><th>rule</th><th>stage</th><th>detail</th></tr>{denial_rows}</table>"""
+    if not full:
+        detail = _public_part(actions, slips, data.get("denials") or [])
     egress = data.get("egress") or {}
     cost_cents = round(int(data.get("cost_microcents", 0)) / 1_000_000, 4)
 
@@ -260,12 +330,7 @@ async def missioncontrol(run: str | None = Query(default=None)) -> str:
 · read-only, auto-refreshes</p>
 {f'<p class="kv deny">{e(evidence_note)}</p>' if evidence_note else ''}
 <h2>Pipeline</h2><p>{stages}</p>
-<h2>Day summary</h2><pre>{e(str(data.get('summary', '— pipeline has not planned yet —')))}</pre>
-<h2>Morning briefing (token space — known family aliases are tokenized house-side)</h2>
-<pre>{e(str(data.get('briefing_md', '—')))}</pre>
-<h2>Actions</h2><table><tr><th>action</th><th>entity</th><th>status</th><th>needs human</th><th>why</th></tr>{action_rows}</table>
-<h2>Permission slips</h2><table><tr><th>action</th><th>target</th><th>status</th><th>message</th></tr>{slip_rows}</table>
-<h2>Policy denials (red team lands here)</h2><table><tr><th>rule</th><th>stage</th><th>detail</th></tr>{denial_rows}</table>
+{detail}
 <h2>Privacy &amp; spend</h2>
 <p class=kv>egress guard: <b>{e(str(egress.get('checks', 0)))}</b> outbound model calls scanned,
 <b class={'deny' if egress.get('matches') else 'ok'}>{e(str(egress.get('matches', 0)))}</b> protected-alias matches

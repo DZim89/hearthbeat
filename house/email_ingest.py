@@ -45,6 +45,7 @@ def _doc_id(raw: bytes) -> str:
 
 
 def ingest_file(path: Path) -> None:
+    config.refuse_save_only()
     raw = path.read_bytes()
     msg = BytesParser(policy=email_policy.default).parsebytes(raw)
     doc_id = _doc_id(raw)
@@ -137,6 +138,7 @@ def ingest_waiting(retries: dict[str, tuple], now: float) -> None:
 
 
 def main() -> None:
+    config.refuse_save_only()
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     print(f"[ingest] watching {config.WATCH_DIR}")
     retries: dict[str, tuple] = {}

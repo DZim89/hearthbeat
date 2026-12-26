@@ -129,7 +129,7 @@ def mark_sending(action_id: str, action: dict[str, Any], policy: Policy, now: da
         raise ValueError("no longer allowed")       # another poller may have been first
     row.update(
         last_sent=today, last_id=action_id,
-        report={"message": str(action["message"])[:500], "sure": False})
+        report={"message": str(action["message"]), "sure": False})
     _save(data)
 
 

@@ -2,7 +2,7 @@
 simulated Home Assistant over its real REST surface."""
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -282,8 +282,9 @@ def brief(home, monkeypatch):
 
     def run(items, **more):
         home.SERVICE_LOG.clear()
-        poller._execute("x", {"run_id": "test", "items": items, "action": {
-            "action_type": "send_briefing", "entity": "[[P_DAD]]", "message": "Morning.", "why": "w"}, **more}, TMAP)
+        poller._execute(f"x{len(cloud.mock_calls)}", {
+            "run_id": "test", "created_at": datetime.now().astimezone(), "items": items, "action": {
+                "action_type": "send_briefing", "entity": "[[P_DAD]]", "message": "Morning.", "why": "w"}, **more}, TMAP)
         [status] = [c.args[0]["status"] for c in cloud.collection().document().update.call_args_list[-1:]]
         assert status == "done"
         return _notes(home)[0]
@@ -310,18 +311,15 @@ def test_the_briefing_carries_the_button_and_the_tap_works(home, brief):
     assert home.TODO[0]["status"] == "needs_action"
 
 
-@pytest.mark.parametrize("trouble", ["ha", "file", "off", "old"])
+@pytest.mark.parametrize("trouble", ["ha", "file", "off"])
 def test_the_briefing_goes_out_whatever_happens_to_the_list(home, brief, monkeypatch, trouble):
-    more = {}
     if trouble == "ha":
         monkeypatch.setattr(ha, "get_todo_items", MagicMock(side_effect=httpx.ConnectError("off")))
     elif trouble == "file":
         config.TODO_PATH.write_text("{")
-    elif trouble == "off":
-        monkeypatch.setattr(config, "TODO_ENTITY", "")
     else:
-        more = {"run_id": "2020-01-01"}
-    note = brief([_item(due="")], **more)
+        monkeypatch.setattr(config, "TODO_ENTITY", "")
+    note = brief([_item(due="")])
     assert note["message"] == "Morning." and "data" not in note and home.TODO == []
 
 

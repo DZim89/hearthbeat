@@ -113,15 +113,17 @@ def _everything_that_sends(monkeypatch):
     monkeypatch.setattr(mail_guard, "held_notice", lambda older_than_s=0: ("One email was held.", []))
     today = date(2027, 3, 3)
     item = {"about": ["[[P_KID1]]"], "topic": "school", "text": "Your slip is due.", "to_do": True, "due": "2027-03-04"}
-    for doc in (
+    for i, doc in enumerate((
         _action("media_pause", "media_player.family_tv"),
         _action("calendar_create_event", "calendar.hearthbeat_family", title="[hearthbeat] Move dinner",
                 start_iso="2027-03-04T17:00:00", end_iso="2027-03-04T18:00:00"),
         _action("send_briefing", "[[P_DAD]]", message="[[P_KID1]] has a slip due."),
-    ):
-        poller._execute("x", {**doc, "run_id": "2027-03-03", "items": [item]}, TMAP)
+    )):
+        poller._execute(f"x{i}", {**doc, "run_id": "2027-03-03", "items": [item]}, TMAP)
     poller.db().collection().where().get.return_value = [MagicMock(
         id="s", to_dict=lambda: {"message": "Dinner at 7?", "target": "[[P_GRANDMA]]"})]
+    poller.db().collection().document().get.return_value.to_dict = lambda: {
+        **_action("notify_family_member", "[[P_GRANDMA]]", message="Dinner at 7?"), "run_id": "2027-03-03"}
     poller._notify_slips(TMAP)
     monkeypatch.setattr(trust, "reports", lambda: [("k", {"title": "t", "message": "m"})])
     monkeypatch.setattr(trust, "reported", lambda kind: None)
@@ -160,6 +162,7 @@ def test_the_same_steps_do_send_when_it_is_off(wire, monkeypatch, tmp_path):
     monkeypatch.setattr(ha_sim, "TODO", [])
     monkeypatch.setattr(config, "SAVE_ONLY", False)
     monkeypatch.setattr(config, "AHEAD_STATE_PATH", tmp_path / "other.json")
+    monkeypatch.setattr(config, "OUTBOX_PATH", tmp_path / "other-outbox.json")
     _everything_that_sends(monkeypatch)
     arrived = [(f"{c['domain']}.{c['service']}", c["data"]) for c in ha_sim.SERVICE_LOG]
     arrived = [(call, data) for call, data in arrived if f"services/{call.replace('.', '/')}" not in READS]
@@ -237,7 +240,7 @@ def test_only_these_files_can_open_a_connection():
             elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in risky:
                 imports.add((path.name, node.module))
             elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "httpx":
-                if not (node.attr.endswith(("Error", "Timeout")) or node.attr == "Response"):
+                if not (node.attr.endswith(("Error", "Timeout")) or node.attr in ("Response", "UnsupportedProtocol")):
                     httpx_calls.add((path.name, node.attr))
     assert httpx_calls == {("ha.py", "get"), ("ha.py", "post"), ("privacy_gateway.py", "post")}
     assert imports == {
@@ -392,4 +395,24 @@ def test_one_look_stops_before_it_asks_anything(wire, no_cloud, monkeypatch, nam
     monkeypatch.setattr(config, name, value)
     with pytest.raises(SystemExit, match=says):
         look.main()
+    assert wire.sent == []
+
+
+@pytest.mark.parametrize("program", ["snapshot_mirror", "email_ingest", "run_all", "action_poller"])
+def test_nothing_that_uploads_starts_while_it_is_on(wire, no_cloud, monkeypatch, program):
+    import importlib
+    module = importlib.import_module(f"house.{program}")
+    monkeypatch.setattr(config, "SIMULATED", False)
+    with pytest.raises(SystemExit, match="SAVE_ONLY is on"):
+        module.main()
+    assert wire.sent == []
+
+
+def test_the_steps_that_upload_refuse_as_well(wire, no_cloud, monkeypatch, tmp_path):
+    from house import email_ingest, snapshot_mirror
+    monkeypatch.setattr(config, "SIMULATED", False)
+    (tmp_path / "m.eml").write_text("Subject: x\n\nx")
+    for step in (snapshot_mirror.mirror_once, lambda: email_ingest.ingest_file(tmp_path / "m.eml")):
+        with pytest.raises(SystemExit, match="SAVE_ONLY is on"):
+            step()
     assert wire.sent == []

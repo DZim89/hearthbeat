@@ -47,4 +47,5 @@ a sixteenth birthday.
 - Word lists miss things. "Bring twenty for the trip" does not read as money.
   They also stop some harmless facts, like "Your cousin's party is at 2". Those stay
   in the adults' briefing.
-- Anyone who can open Mission Control sees the full briefing in token form.
+- Mission Control shows anyone who opens it only counts, stages and refusals. The briefing itself, in token
+  form, is on `/missioncontrol/full`, which needs `HEARTH_VIEW_PASSWORD`. With no password set, nobody can open it.

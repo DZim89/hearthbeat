@@ -24,6 +24,23 @@ def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
     return any(k in entity_id for k in config.ENERGY_KEYWORDS)
 
 
+def _where(state: Any) -> str:
+    """A person or a phone is home, away, or at a place with a name. The cloud never gets the name."""
+    state = str(state)
+    return state if state in ("home", "not_home", "unknown", "unavailable") else "elsewhere"
+
+
+def _keep_all(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Two ids can become the same one, like "sam_tv" and "sams_tv". Neither may push out the other."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        name, n = key, 2
+        while name in out:
+            name, n = f"{key}_{n}", n + 1
+        out[name] = value
+    return out
+
+
 def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     states = ha.get_states()
@@ -39,15 +56,17 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
         attrs = s.get("attributes", {}) or {}
         slim = {
             "state": s.get("state"),
-            "friendly_name": attrs.get("friendly_name", ""),
+            "friendly_name": scrub.scrub_label(str(attrs.get("friendly_name") or ""), tmap),
         }
+        if eid.startswith(("person.", "device_tracker.")):
+            slim["state"] = _where(s.get("state"))
         for extra in ("media_title", "media_content_type", "source"):
             if attrs.get(extra):
-                slim[extra] = attrs[extra]
+                slim[extra] = scrub.scrub_label(attrs[extra], tmap) if isinstance(attrs[extra], str) else attrs[extra]
         if eid.startswith("person."):
-            presence[eid] = str(s.get("state"))
+            presence[eid] = slim["state"]
         elif any(k in eid for k in config.ENERGY_KEYWORDS):
-            energy[eid] = s.get("state")
+            energy[eid] = slim["state"]
         else:
             entities[eid] = slim
 
@@ -59,6 +78,11 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     def _free_text(s: str) -> str:
         s = (s or "").strip()
         return deep_scrub(s).text if s else ""
+
+    def _start_of(s: str) -> str:
+        """Names go first and the cut comes after, so that no half name is left at the end. The
+        local model gets no more than it can read, which is far more than what is kept."""
+        return scrub.cut(_free_text(s[:2000]), 200)
 
     for slim in entities.values():
         if slim.get("media_title"):
@@ -74,7 +98,7 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
             "summary": _free_text(ev.get("summary", "")),
             "start": str((ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date", "")),
             "end": str((ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date", "")),
-            "description": _free_text((ev.get("description") or "")[:200]),
+            "description": _start_of(ev.get("description") or ""),
         }
         for ev in ([] if skip else ha.get_calendar_events(
             config.CALENDAR_ENTITY, now.isoformat(), (now + timedelta(hours=48)).isoformat()
@@ -111,12 +135,13 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     dumped = json.dumps(snapshot, ensure_ascii=False)
     scrubbed, hits = scrub.apply_map(dumped, tmap)
     scrub.assert_clean(scrubbed, tmap)
-    clean = json.loads(scrubbed)
+    clean = json.loads(scrubbed, object_pairs_hook=_keep_all)
     clean["map_hits"] = hits
     return clean
 
 
 def mirror_once() -> None:
+    config.refuse_save_only()
     snap = build_snapshot()
     snap["updated_at"] = firestore.SERVER_TIMESTAMP
     db().document(HOME_DOC).set(snap)
@@ -133,6 +158,7 @@ def mirror_once() -> None:
 
 
 def main() -> None:
+    config.refuse_save_only()
     while True:
         try:
             mirror_once()
