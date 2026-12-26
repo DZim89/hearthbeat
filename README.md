@@ -184,6 +184,7 @@ bq query --use_legacy_sql=false < infra/bq_views.sql
 
 # house side (WSL/Linux box inside the home):
 python -m house.export_egress_hashes      # -> paste into the Cloud Run env
+python -m house.look                      # first: reads the house, sends nothing (docs/SAVE_ONLY.md)
 python -m house.run_all                   # mirror + email ingest + action poller
 ```
 

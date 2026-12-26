@@ -24,7 +24,7 @@ def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
     return any(k in entity_id for k in config.ENERGY_KEYWORDS)
 
 
-def build_snapshot() -> dict[str, Any]:
+def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     states = ha.get_states()
     private = ahead.stays_home([str(s.get("entity_id", "")) for s in states])
@@ -65,6 +65,10 @@ def build_snapshot() -> dict[str, Any]:
             slim["media_title"] = _free_text(str(slim["media_title"]))
 
     now = datetime.now(timezone.utc)
+    # Home Assistant answers with an error for a calendar that is not there. That stops the mirror, so
+    # that a calendar which is only slow to start does not look like a day without plans.
+    skip = config.CALENDAR_ENTITY in private or (
+        not needs_calendar and config.CALENDAR_ENTITY not in {s.get("entity_id") for s in states})
     calendar = [
         {
             "summary": _free_text(ev.get("summary", "")),
@@ -72,7 +76,7 @@ def build_snapshot() -> dict[str, Any]:
             "end": str((ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date", "")),
             "description": _free_text((ev.get("description") or "")[:200]),
         }
-        for ev in ([] if config.CALENDAR_ENTITY in private else ha.get_calendar_events(
+        for ev in ([] if skip else ha.get_calendar_events(
             config.CALENDAR_ENTITY, now.isoformat(), (now + timedelta(hours=48)).isoformat()
         ))
     ]
