@@ -50,6 +50,17 @@ HA_URL = os.environ.get("HA_URL") or (
 )
 HA_TOKEN = os.environ.get("HA_TOKEN") or ("judge" if SIMULATED else _from_vault("HASS_TOKEN"))
 
+
+def need_home_assistant() -> None:
+    """Stops with a reason. A program that only prints its errors would try again for ever."""
+    for name, value in (("HA_URL", HA_URL), ("HA_TOKEN", HA_TOKEN)):
+        if not value:
+            raise SystemExit(f"{name} is not set")
+        if value.startswith("op://"):
+            raise SystemExit(f"{name} is a 1Password reference and not the value. Start this with "
+                             "`op run --env-file=<file with the references> -- <command>`, see .env.example")
+
+
 TOKEN_MAP_PATH = Path(
     os.environ.get("TOKEN_MAP_PATH")
     or (

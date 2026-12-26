@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.policy import load_policy
 from house import action_poller as poller
 from house import briefings, config, ha, ha_sim, scrub, todo
 
@@ -297,7 +298,7 @@ def _tap(home, value):
 
 
 def test_the_briefing_carries_the_button_and_the_tap_works(home, brief):
-    tomorrow = (briefings.datetime.now(tz=None).date() + timedelta(days=1)).isoformat()
+    tomorrow = (briefings.datetime.now(load_policy(ROOT / "config" / "policy.yaml").tz).date() + timedelta(days=1)).isoformat()
     slip = _item(due=tomorrow)
     [button] = brief([slip])["data"]["actions"]
     _tap(home, button["action"])

@@ -18,6 +18,7 @@ from house import config
 
 def main() -> None:
     config.refuse_save_only()
+    config.need_home_assistant()
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     if config.SIMULATED:
         # On every start, even if handled before: the emulator's database starts

@@ -278,6 +278,17 @@ def test_the_real_house_does_not_run_on_it(wire, monkeypatch):
     assert wire.changes == [] and not poller.db.called
 
 
+@pytest.mark.parametrize("value, says", [("", "HA_TOKEN is not set"), ("op://a/b/c", "HA_TOKEN is a 1Password reference")])
+def test_the_house_says_why_it_cannot_sign_in(wire, monkeypatch, value, says):
+    monkeypatch.setattr(config, "SAVE_ONLY", False)
+    monkeypatch.setattr(config, "HA_TOKEN", value)
+    for start in (run_all.main, poller.main):
+        with pytest.raises(SystemExit, match=says) as stop:
+            start()
+        assert "a/b/c" not in str(stop.value)
+    assert wire.sent == []
+
+
 @pytest.fixture()
 def no_cloud(monkeypatch):
     """A Wednesday, at home and in the simulated house, and no way to the cloud."""
@@ -387,7 +398,8 @@ def test_one_look_tries_a_wrong_token_once(wire, no_cloud, tmp_path):
 
 
 @pytest.mark.parametrize("name, value, says", [
-    ("HA_TOKEN", "", "HA_URL or HA_TOKEN is not set"), ("TOKEN_MAP_PATH", ROOT / "none.json", "token map none.json")])
+    ("HA_TOKEN", "", "HA_TOKEN is not set"), ("HA_URL", "op://a/b/c", "HA_URL is a 1Password reference"),
+    ("TOKEN_MAP_PATH", ROOT / "none.json", "token map none.json")])
 def test_one_look_stops_before_it_asks_anything(wire, no_cloud, monkeypatch, name, value, says):
     monkeypatch.setattr(config, name, value)
     with pytest.raises(SystemExit, match=says):

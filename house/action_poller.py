@@ -418,6 +418,7 @@ def _cycle() -> None:
 
 def main() -> None:
     config.refuse_save_only()
+    config.need_home_assistant()
     print(f"[poller] every {config.POLL_SECONDS}s against {config.HA_URL}, messages are "
           f"{'saved' if config.SAVE_ONLY else 'SENT'}")
     while True:
