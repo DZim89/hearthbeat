@@ -120,6 +120,23 @@ def load_map(path: str | Path) -> TokenMap:
     return tmap
 
 
+def load_map_for_upload(path: str | Path) -> TokenMap:
+    """The same, for everything that sends to the cloud: the wrong list lets every real name through."""
+    from house import config
+    tmap = load_map(path)
+    if not config.MADE_UP_FAMILY:
+        example = load_map(config.REPO_ROOT / "fixtures" / "token_map.fixture.json")
+        people, made_up = ({a.strip().casefold() for e in m.entries if e.kind == "person" for a in e.aliases} - {""}
+                           for m in (tmap, example))
+        if not people:
+            raise ScrubLeakError("the name list has no people on it, so nothing is uploaded")
+        if people <= made_up:
+            raise ScrubLeakError("the name list is the made-up family's, so nothing is uploaded")
+        if tmap.salt == example.salt:   # names could be guessed from the hashes in the cloud
+            raise ScrubLeakError("the name list still has the example's salt, which is public, so nothing is uploaded")
+    return tmap
+
+
 def _spelled(alias: str, gap: str) -> str:
     """Pattern for an alias. With a gap marker, the marker may sit between any
     two letters, and whitespace or markers may stand for a space."""

@@ -58,7 +58,7 @@ def _claim(ref) -> bool:
             ref,
             {
                 "status": "claimed",
-                "claimed_by": config.HOSTNAME,
+                "claimed_by": "house",      # not this computer's name
                 "claimed_at": firestore.SERVER_TIMESTAMP,
                 "attempts": firestore.Increment(1),
             },
@@ -179,8 +179,9 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
             # The slip only claims trust. The house's own file says no, so ask.
             _ask_after_all(doc_id)
             return
-        if not trusted and (slip.get("status") != "approved" or slip.get("decided_via") not in (
-            "ha_mobile", "console", "judge_auto",
+        via = slip.get("decided_via")
+        if not trusted and (slip.get("status") != "approved" or via not in (
+            "ha_mobile", "console", *(["judge_auto"] if config.SIMULATED else []),
         )):
             db().collection(ACTIONS).document(doc_id).update(
                 {"status": "refused_by_house", "result": "slip_not_verified"}
@@ -188,8 +189,11 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
             events.emit("action_refused_by_house", action_id=doc_id,
                         rules=["slip_not_verified"])
             return
-        if slip.get("decided_via") == "ha_mobile" and not outbox.was_shown(doc_id, action_tok):
-            _ask_after_all(doc_id)      # a yes counts for what was on the phone, word for word
+        if (via == "ha_mobile" and not outbox.said_yes(doc_id, action_tok)
+                or via == "console" and not (config.ACCEPT_WEB_APPROVAL or config.SIMULATED)):
+            # The cloud can write "approved" too. A yes counts if this house saw the tap itself,
+            # and only for what was on the phone, word for word.
+            _ask_after_all(doc_id)
             return
         human_approved = not trusted
     violations = policy.check_action(action_tok, now=now, human_approved=human_approved)
@@ -275,6 +279,7 @@ _WHY_NOT = {"too_old": "it is from an earlier day", "quiet_hours": "quiet hours 
 
 
 def _refuse(doc_id: str, action: dict, rules: list[str], tell: bool) -> None:
+    outbox.no_yes(doc_id, datetime.now(timezone.utc))
     if tell:                            # first, because this is not looked at again
         why = _WHY_NOT.get(rules[0], "my rules don't allow it")
         outbox.add_note(f"I didn't go ahead with {_what(action)}, because {why}. Nothing was sent.")
@@ -430,7 +435,7 @@ def _notify_slips(tmap: scrub.TokenMap, stop_heard: bool = False) -> None:
             if outbox.may_ask(snap.id, wanted, now):
                 # The buttons belong to this wording. One on an older notification does nothing.
                 outbox.asking(snap.id, wanted, now)     # first: a yes counts for nothing without it
-                button = f"{snap.id}~{outbox.digest(wanted)[:8]}"
+                button = f"{snap.id}~{outbox.digest(wanted)[:32]}"     # shorter ones can be made to match
                 try:
                     ha.call_service("notify", config.NOTIFY_SERVICE, {
                         "title": "hearthbeat · permission slip",
@@ -449,9 +454,8 @@ def _notify_slips(tmap: scrub.TokenMap, stop_heard: bool = False) -> None:
                 outbox.asked(snap.id, now, arrived=True)
             elif not outbox.arrived(snap.id):
                 continue                # it may be on the phone, so wait before asking again
-            snap.reference.update(
-                {"status": "notified", "notified_at": firestore.SERVER_TIMESTAMP}
-            )
+            if not _mark_notified(snap.reference):
+                continue
             events.emit("slip_notified", slip_id=snap.id, target=str(s.get("target")))
             print(f"[poller] permission slip sent to phone: {snap.id}")
         except outbox.Broken:
@@ -473,7 +477,20 @@ def _question(action: dict, message: str, policy: Policy, tmap: scrub.TokenMap) 
     return f"Draft for {who}: “{message}”\n\nI can't message {who}. If you approve, you get it back to forward."
 
 
+def _mark_notified(ref) -> bool:
+    """Not if somebody answered on the web while the question went to the phone."""
+    @firestore.transactional
+    def _run(tx) -> bool:
+        if (ref.get(transaction=tx).to_dict() or {}).get("status") != "pending":
+            return False
+        tx.update(ref, {"status": "notified", "notified_at": firestore.SERVER_TIMESTAMP})
+        return True
+
+    return _run(db().transaction())
+
+
 def _expire(slip_id: str, why: str = "too_old") -> None:
+    outbox.no_yes(slip_id, datetime.now(timezone.utc))
     batch = db().batch()
     batch.update(db().collection(SLIPS).document(slip_id), {"status": "expired"})
     batch.update(db().collection(ACTIONS).document(slip_id), {"status": "refused_by_house", "result": why})
@@ -484,9 +501,18 @@ def _expire(slip_id: str, why: str = "too_old") -> None:
 def _decide(slip_id: str, approved: bool, via: str) -> None:
     slip_ref = db().collection(SLIPS).document(slip_id)
     s = slip_ref.get().to_dict() or {}
-    if not s or s.get("status") in ("approved", "denied", "done", "expired"):
+    # The slip and its action have the same id. The one written in the slip could point to another action.
+    action_id, tapped = slip_id, via == "ha_mobile"
+    if tapped and not approved:
+        outbox.no_yes(action_id, datetime.now(timezone.utc))
+    if s.get("status") == "approved" and tapped and (not approved or s.get("decided_via") == "console"):
+        if outbox.state(action_id) not in ("", outbox.WAITING):
+            if not approved and outbox.state(action_id) == outbox.SENT:
+                action = db().collection(ACTIONS).document(action_id).get().to_dict() or {}
+                outbox.add_note(f"Your No to {_what(_action_of(action))} came too late. It had already gone out.")
+            return                      # else nothing went out yet, so the newest tap counts
+    elif not s or s.get("status") in ("approved", "denied", "done", "expired"):
         return
-    action_id = str(s.get("action_id") or slip_id)
     if approved:
         action = db().collection(ACTIONS).document(action_id).get().to_dict() or {}
         if _too_old(action, datetime.now(_policy().tz)):
@@ -494,6 +520,8 @@ def _decide(slip_id: str, approved: bool, via: str) -> None:
                             "That one is too old, so nothing was sent.")
             _expire(slip_id)
             return
+        if tapped:                      # kept at home, because anyone in the cloud could write it there
+            outbox.yes(action_id, datetime.now(timezone.utc))
     status = "approved" if approved else "denied"
     batch = db().batch()                # both or neither, or the message is stranded
     batch.update(slip_ref, {"status": status, "decided_at": firestore.SERVER_TIMESTAMP, "decided_via": via})
@@ -501,7 +529,7 @@ def _decide(slip_id: str, approved: bool, via: str) -> None:
     batch.commit()
     events.emit("slip_decided", slip_id=slip_id, decision=status, via=via)
     print(f"[poller] slip {slip_id}: {status} via {via}")
-    if via == "ha_mobile":              # only a tap the house itself saw earns trust
+    if tapped:                          # only a tap the house itself saw earns trust
         _count_towards_trust(s, approved)
 
 

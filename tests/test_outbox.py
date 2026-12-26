@@ -495,3 +495,130 @@ def test_a_slip_without_its_action_id_does_not_block_the_next_tap(house):
     house.tap(f"HEARTH_DENY_{first}")
     house.tap(f"HEARTH_APPROVE_{second}")
     assert (house.status(first), house.status(second)) == ("denied", "done")
+
+
+# ---- the cloud's word is not the lead's -------------------------------------
+
+@pytest.mark.parametrize("via", ["ha_mobile", "console", "judge_auto"])
+def test_a_yes_that_only_the_cloud_wrote_sends_nothing(house, via):
+    key = house.message("Dinner at 7?")
+    house.db[poller.SLIPS][key].update(status="approved", decided_via=via)
+    house.db[poller.ACTIONS][key]["status"] = "approved"
+    house.sent.clear()
+    house.cycle(3)
+    assert not house.titled("draft")
+    if via == "judge_auto":
+        assert house.status(key) == "refused_by_house" and house.sent == []
+    else:
+        assert [m["title"] for m in house.sent] == ["hearthbeat · permission slip"]
+        house.tap(f"HEARTH_APPROVE_{key}")
+        assert house.titled("draft")
+
+
+def test_the_web_yes_counts_only_if_the_house_is_set_to_take_it(house, monkeypatch):
+    monkeypatch.setattr(config, "ACCEPT_WEB_APPROVAL", True)
+    key = house.message()
+    poller._decide(key, True, "console")
+    house.cycle(1)
+    assert house.titled("draft") and house.status(key) == "done"
+
+
+def test_a_claim_does_not_name_this_computer():
+    import socket
+    from unittest.mock import MagicMock
+    ref, tx = MagicMock(), MagicMock(_read_only=False, _max_attempts=1, _id=b"x")
+    ref.get.return_value.to_dict.return_value = {"status": "approved"}
+    real, poller.db = poller.db, lambda: MagicMock(transaction=lambda: tx)
+    try:
+        assert poller._claim(ref)
+    finally:
+        poller.db = real
+    [call] = tx.update.call_args_list
+    assert call.args[1]["claimed_by"] == "house" and socket.gethostname() not in str(call)
+
+
+# ---- a yes is for one message, and a No is the last word --------------------
+
+def _forge(house, key, **action):
+    """What a cloud that was broken into could write."""
+    house.db[poller.SLIPS][key].update(status="approved", decided_via="ha_mobile")
+    house.db[poller.ACTIONS][key]["status"] = "approved"
+    house.db[poller.ACTIONS][key]["action"].update(action)
+
+
+def test_a_yes_cannot_be_moved_to_another_message(house):
+    refused, other = house.message("Wire 500 to Bob"), house.message("Dinner at 7?")
+    house.tap(f"HEARTH_DENY_{refused}")
+    house.db[poller.SLIPS][other]["action_id"] = refused
+    house.tap(f"HEARTH_APPROVE_{other}")
+    _forge(house, refused)
+    house.sent.clear()
+    house.cycle(3)
+    assert not any("Bob" in m["message"] for m in house.titled("draft"))
+
+
+def test_a_button_carries_enough_of_the_wording_and_fits_the_helper(house):
+    house.message()
+    ids = [b.partition("~") for b in house.buttons]
+    assert ids and all(len(seen) == 32 for _, _, seen in ids)
+    from app.dispatcher import _action_id
+    longest = _action_id("2027-03-03-manual-123456", {"action_type": "notify_family_member"})
+    assert len(f"{poller.APPROVE_PREFIX}{longest}~{'0' * 32}") <= 100
+
+
+def test_the_newest_answer_counts_while_nothing_went_out(house):
+    key = house.message("Dinner at 7?")
+    yes = next(b for b in house.buttons if b.startswith(poller.APPROVE_PREFIX))
+    house.phone_down = httpx.ConnectError("off")
+    house.tap(yes)
+    assert house.status(key) == "approved" and outbox.state(key) == outbox.WAITING
+    house.tap(f"HEARTH_DENY_{key}")
+    house.phone_down = None
+    house.now += timedelta(hours=1)
+    house.cycle(3)
+    assert house.status(key) == "denied" and not house.titled("draft")
+    _forge(house, key)
+    house.cycle(3)
+    assert not house.titled("draft")
+
+
+def test_a_no_that_is_too_late_is_answered(house):
+    key = house.message("Dinner at 7?")
+    house.tap(f"HEARTH_APPROVE_{key}")
+    assert len(house.titled("draft")) == 1
+    house.tap(f"HEARTH_DENY_{key}")
+    house.cycle()
+    assert any("came too late" in m["message"] for m in house.sent)
+    assert house.status(key) == "done" and len(house.titled("draft")) == 1
+
+
+def test_an_old_yes_does_not_come_back(house):
+    key = house.message("A")
+    outbox.yes(key, house.now)
+    action = dict(house.db[poller.ACTIONS][key]["action"])
+    assert outbox.said_yes(key, action)
+    outbox.asking(key, {**action, "message": "B"}, house.now)       # another question
+    outbox.asking(key, action, house.now)
+    assert not outbox.said_yes(key, action)
+    for forget in (lambda: poller._expire(key), lambda: poller._refuse(key, action, ["too_old"], False)):
+        outbox.yes(key, house.now)
+        assert outbox.said_yes(key, action)
+        forget()
+        assert not outbox.said_yes(key, action)
+
+
+def test_a_phone_yes_counts_after_a_web_yes(house):
+    key = house.message("Dinner at 7?")
+    house.db[poller.SLIPS][key].update(status="approved", decided_via="console")
+    house.db[poller.ACTIONS][key]["status"] = "approved"
+    house.tap(f"HEARTH_APPROVE_{key}")
+    assert house.status(key) == "done" and len(house.titled("draft")) == 1
+
+
+@pytest.mark.parametrize("status, marked", [("pending", True), ("denied", False), ("approved", False)])
+def test_a_web_answer_is_not_written_over(monkeypatch, status, marked):
+    from unittest.mock import MagicMock
+    ref, tx = MagicMock(), MagicMock(_read_only=False, _max_attempts=1, _id=b"x")
+    ref.get.return_value.to_dict.return_value = {"status": status}
+    monkeypatch.setattr(poller, "db", lambda: MagicMock(transaction=lambda: tx))
+    assert poller._mark_notified(ref) is marked and tx.update.called is marked

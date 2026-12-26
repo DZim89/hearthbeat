@@ -54,5 +54,6 @@ memory, so restarting it while the house program is off loses them.
   machines would each keep their own trust and could clear each other's taps.
 - Decisions made in the web console do not count, up or down. The house only
   counts taps it saw itself.
-- A compromised cloud could still forge an ordinary approval, as before. It could
-  also blur which messages the five approvals were for, but not answer the question.
+- A compromised cloud cannot say yes for the lead: the house keeps each yes from the phone in a file of its
+  own and goes by that. A No, a new question or a day too late clears it. A yes on the web page is only the cloud's word, so the house asks on the phone anyway, unless
+  `ACCEPT_WEB_APPROVAL=1` is set there. The cloud could still blur which messages the five approvals were for, but not answer the question.

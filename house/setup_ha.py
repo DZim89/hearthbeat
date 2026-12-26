@@ -1,7 +1,8 @@
 """One-shot HA wiring after the two 30-second UI acts (Local Calendar +
 input_text helper exist). Idempotent; everything additive and reversible.
 
-    python -m house.setup_ha            # verify + install bridge + seed calendar
+    python -m house.setup_ha            # verify + install bridge
+    python -m house.setup_ha --demo     # also two made-up events for tomorrow
     python -m house.setup_ha --verify   # checks only
 """
 
@@ -95,8 +96,9 @@ def main() -> None:
         sys.exit("SAVE_ONLY is on, so nothing was installed")
     print("[setup_ha] installing approval bridge:")
     install_bridge()
-    print("[setup_ha] seeding the disclosed demo collision:")
-    seed_calendar()
+    if "--demo" in sys.argv:            # two made-up events for tomorrow, every time it runs
+        print("[setup_ha] seeding the disclosed demo collision:")
+        seed_calendar()
     print("[setup_ha] done — run `python -m house.run_all` next")
 
 

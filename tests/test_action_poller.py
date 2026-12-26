@@ -182,6 +182,7 @@ def test_verified_slip_executes_with_rehydrated_tokens(poller_env):
     fake_db.actions["act-4"] = dict(doc)
     fake_db.slips["act-4"] = {"status": "approved", "decided_via": "ha_mobile"}
     outbox.asking("act-4", doc["action"], datetime.now().astimezone())
+    outbox.yes("act-4", datetime.now().astimezone())
 
     action_poller._execute("act-4", doc, tmap)
 

@@ -132,7 +132,7 @@ def may_ask(action_id: str, action: dict[str, Any], now: datetime) -> bool:
 def asking(action_id: str, action: dict[str, Any], now: datetime) -> None:
     row = _row(action_id)
     asks = row.get("asks", 0) if row.get("shown") == digest(action) else 0
-    _set(action_id, now, shown=digest(action), asked=now.timestamp(), asks=asks + 1, arrived=False)
+    _set(action_id, now, shown=digest(action), asked=now.timestamp(), asks=asks + 1, arrived=False, yes="")
 
 
 def asked(action_id: str, now: datetime, arrived: bool) -> None:
@@ -148,6 +148,21 @@ def arrived(action_id: str) -> bool:
 def was_shown(action_id: str, action: dict[str, Any]) -> bool:
     """Whether the lead saw this very action, and nothing in it changed since."""
     return _row(action_id).get("shown") == digest(action)
+
+
+def yes(action_id: str, now: datetime) -> None:
+    """The lead said yes to the last question about it."""
+    _set(action_id, now, yes=_row(action_id).get("shown", ""))
+
+
+def no_yes(action_id: str, now: datetime) -> None:
+    """A No, or too late: an earlier yes counts for nothing any more."""
+    if _row(action_id).get("yes"):
+        _set(action_id, now, yes="")
+
+
+def said_yes(action_id: str, action: dict[str, Any]) -> bool:
+    return _row(action_id).get("yes") == digest(action)
 
 
 def is_latest(action_id: str, seen: str) -> bool:

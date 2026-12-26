@@ -59,8 +59,16 @@ def main() -> dict[str, str]:
     def snapshot() -> str:
         snap = snapshot_mirror.build_snapshot(needs_calendar=False)
         ha.save_to_file(f"snapshot-{stamp}.json", json.dumps(snap, ensure_ascii=False, indent=1))
+        strangers, wrong_list = snapshot_mirror.unknown_people(snap, tmap), ""
+        try:
+            scrub.load_map_for_upload(config.TOKEN_MAP_PATH)
+        except scrub.ScrubLeakError as e:
+            wrong_list = f"In real use: {e}. "
         return (f"{len(snap['entities'])} entities, {len(snap['calendar'])} calendar events. "
-                "Look in the file for names that the token map does not know")
+                + (f"{strangers} people are not on the token map, or only partly, so nothing would be uploaded. "
+                   if strangers else "")
+                + wrong_list
+                + "Look in the file for names that the token map does not know")
 
     def evening() -> str:
         if ahead.load_config().get("tonight_at") is None:

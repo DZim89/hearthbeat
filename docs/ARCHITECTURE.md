@@ -86,7 +86,7 @@ scrub runs, and held there if anything looks wrong. See
 socket. Actions flow: Dispatcher → Firestore `pending_actions` → poller claims
 by transaction → rehydrates tokens locally → executes in HA. Sensitive actions
 (messaging a person) stop in `permission_slips` until a human taps Approve on
-an HA companion-app notification (or the console standby). Human approval is
+an HA companion-app notification (or on the web page, if `ACCEPT_WEB_APPROVAL=1` is set in the house). Human approval is
 consent — it also lifts quiet-hours for that action.
 
 **5. A manual run is labeled, structurally.** `POST /run` authenticates

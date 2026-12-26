@@ -5,6 +5,7 @@ it has no path into the house."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,7 +14,7 @@ from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import HOME_DOC, db
-from house import ahead, config, events, ha, scrub, todo
+from house import ahead, config, events, ha, outbox, scrub, todo
 
 
 def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
@@ -140,9 +141,32 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     return clean
 
 
+def unknown_people(snap: dict[str, Any], tmap: scrub.TokenMap) -> int:
+    """People in Home Assistant whose id kept a name, or part of one, because the list does not know it."""
+    known = {pseudonym for _, pseudonym in tmap.entity_pairs()}
+    return sum(entity not in known and not re.fullmatch(r"person\.(\[\[[A-Z0-9_]+\]\]|[_\d])+", entity)
+               for entity in snap["presence"])
+
+
+_said = False
+
+
+def _say_once(strangers: int) -> None:
+    global _said
+    if not _said:
+        outbox.add_note(f"I've stopped updating the plan, because {strangers} of the people in Home Assistant "
+                        "are not on my name list, or only partly. Their names could leave the house. "
+                        "Please add their full names to the token map.")
+        _said = True
+
+
 def mirror_once() -> None:
     config.refuse_save_only()
+    tmap = scrub.load_map_for_upload(config.TOKEN_MAP_PATH)
     snap = build_snapshot()
+    if strangers := unknown_people(snap, tmap):
+        _say_once(strangers)
+        raise scrub.ScrubLeakError(f"{strangers} people in Home Assistant are not on the name list, so nothing is uploaded")
     snap["updated_at"] = firestore.SERVER_TIMESTAMP
     db().document(HOME_DOC).set(snap)
     events.emit(

@@ -240,7 +240,7 @@ def test_only_these_files_can_open_a_connection():
             elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in risky:
                 imports.add((path.name, node.module))
             elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "httpx":
-                if not (node.attr.endswith(("Error", "Timeout")) or node.attr in ("Response", "UnsupportedProtocol")):
+                if not (node.attr.endswith(("Error", "Timeout")) or node.attr in ("Response", "UnsupportedProtocol", "URL")):
                     httpx_calls.add((path.name, node.attr))
     assert httpx_calls == {("ha.py", "get"), ("ha.py", "post"), ("privacy_gateway.py", "post")}
     assert imports == {
@@ -248,7 +248,6 @@ def test_only_these_files_can_open_a_connection():
         *((name, "httpx") for name in ("action_poller.py", "ahead.py", "look.py", "todo.py")),      # its errors only
         *((name, "google.cloud") for name in ("action_poller.py", "email_ingest.py", "snapshot_mirror.py")),
         *(("privacy_gateway.py", f"google.adk.{m}") for m in ("agents", "models.lite_llm", "tools")),
-        ("config.py", "socket"),                                                                    # this machine's name
     }
 
 
@@ -416,3 +415,23 @@ def test_the_steps_that_upload_refuse_as_well(wire, no_cloud, monkeypatch, tmp_p
         with pytest.raises(SystemExit, match="SAVE_ONLY is on"):
             step()
     assert wire.sent == []
+
+
+def test_the_setup_adds_made_up_events_only_when_asked(monkeypatch):
+    calls = []
+    monkeypatch.setattr(config, "SAVE_ONLY", False)
+    monkeypatch.setattr(config, "TOKEN_MAP_PATH", ROOT / "fixtures" / "token_map.fixture.json")
+    monkeypatch.setattr(setup_ha, "verify", lambda: True)
+    monkeypatch.setattr(setup_ha, "install_bridge", lambda: None)
+    monkeypatch.setattr(ha, "call_service", lambda *a: calls.append(a))
+    for argv, events_added in ((["x"], 0), (["x", "--demo"], 2)):
+        monkeypatch.setattr(sys, "argv", argv)
+        setup_ha.main()
+        assert len(calls) == events_added
+
+
+def test_one_look_works_with_the_wrong_list_and_says_so(wire, no_cloud, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "MADE_UP_FAMILY", False)
+    says = look.main()[SNAP]
+    assert says.startswith("3 entities, 3 calendar events") and "In real use: the name list is the made-up family's" in says
+    assert list((tmp_path / "saved").glob("snapshot-*"))

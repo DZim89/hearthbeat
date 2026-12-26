@@ -97,6 +97,8 @@ class House:
         monkeypatch.setattr(poller, "db", lambda: type("Db", (), {
             "collection": staticmethod(lambda name: _Table(self.db[name])), "batch": staticmethod(_Batch)})())
         monkeypatch.setattr(poller, "_claim", lambda ref: True)
+        monkeypatch.setattr(poller, "_mark_notified", lambda ref: ref.to_dict()["status"] == "pending" and (
+            ref.update({"status": "notified"}) or True))
         monkeypatch.setattr(poller, "_tell_about_held_mail", lambda: None)
         monkeypatch.setattr(poller.events, "emit", lambda *a, **k: None)
         monkeypatch.setattr(poller.ha, "get_state", lambda e: {"state": self.taps[0] if self.taps else ""})

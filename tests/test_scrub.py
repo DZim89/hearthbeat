@@ -267,3 +267,59 @@ def test_what_the_house_uploads(monkeypatch):
     assert snap["energy"] == {"device_tracker.energy_van": "elsewhere"}
     assert snap["calendar"][0]["description"] == "x" * 194 + " "
     assert not any(word in json.dumps(snap).lower() for word in ("sam", "ril", "oakridge"))
+
+
+# ---- the right list ---------------------------------------------------------
+
+@pytest.mark.parametrize("entries, salt, says", [
+    (None, None, "made-up family"), ([], "s", "no people"),
+    ([{"token": "[[S_X]]", "kind": "place", "aliases": ["X"]}], "s", "no people"),
+    ([{"token": "[[P_X]]", "kind": "person", "aliases": [" "]}], "s", "no people"),
+    ([{"token": "[[P_X]]", "kind": "person", "aliases": ["riley", "Sam"]}], "s", "made-up family"),
+    ([{"token": "[[P_X]]", "kind": "person", "aliases": ["Zelda"]}], "example", "example's salt"),
+    ([{"token": "[[P_X]]", "kind": "person", "aliases": ["Zelda"]}], "s", None)])
+def test_nothing_goes_up_with_the_wrong_list(monkeypatch, tmp_path, entries, salt, says):
+    from house import config, privacy_gateway, snapshot_mirror
+    path = FIXTURE_MAP
+    if entries is not None:
+        path = tmp_path / "map.json"
+        salt = json.loads(FIXTURE_MAP.read_text())["salt"] if salt == "example" else salt
+        path.write_text(json.dumps({"version": 1, "salt": salt, "entries": entries}))
+    monkeypatch.setattr(config, "TOKEN_MAP_PATH", path)
+    monkeypatch.setattr(config, "MADE_UP_FAMILY", False)
+    monkeypatch.setattr(config, "SAVE_ONLY", False)
+    monkeypatch.setattr(privacy_gateway, "detect_pii", lambda text: ([], "test"))
+    monkeypatch.setattr(snapshot_mirror, "build_snapshot", lambda: (_ for _ in ()).throw(KeyError("got past it")))
+    for upload in (lambda: privacy_gateway.deep_scrub("Zelda"), snapshot_mirror.mirror_once):
+        if says:
+            with pytest.raises(scrub.ScrubLeakError, match=says):
+                upload()
+    if not says:
+        assert privacy_gateway.deep_scrub("Zelda").text == "[[P_X]]"
+        with pytest.raises(KeyError):
+            snapshot_mirror.mirror_once()
+
+
+def test_a_person_who_is_not_on_the_list_stops_the_upload(monkeypatch):
+    from unittest.mock import MagicMock
+    from house import config, outbox, snapshot_mirror
+    cloud = MagicMock()
+    monkeypatch.setattr(config, "TOKEN_MAP_PATH", FIXTURE_MAP)
+    monkeypatch.setattr(config, "SAVE_ONLY", False)
+    monkeypatch.setattr(snapshot_mirror, "db", cloud)
+    monkeypatch.setattr(snapshot_mirror, "_said", False)
+    monkeypatch.setattr(snapshot_mirror, "build_snapshot", lambda: {"presence": {"person.zelda": "home", "person.[[P_KID1]]": "home"}})
+    for _ in range(3):
+        with pytest.raises(scrub.ScrubLeakError, match="1 people"):
+            snapshot_mirror.mirror_once()
+    [note] = outbox.notes()
+    assert not cloud.called and "1 of the people" in note and "zelda" not in note.lower()
+
+
+@pytest.mark.parametrize("entity, known", [
+    ("person.[[P_KID1]]", True), ("person.[[P_KID1]]_2", True), ("person.[[P_KID1]]_[[FAMILY]]", True), ("person.kid9", True),
+    ("person.[[P_KID1]]_novak", False), ("person.[[S_SCHOOL]]_teacher_brook", False), ("person.zelda", False)])
+def test_a_person_is_known_only_if_the_whole_id_is(entity, known):
+    from house import snapshot_mirror
+    tmap = scrub.TokenMap(1, "s", [scrub.MapEntry("[[P_KID9]]", "person", ["Zed"], {"person.rh2011": "person.kid9"})])
+    assert snapshot_mirror.unknown_people({"presence": {entity: "home"}}, tmap) == (not known)

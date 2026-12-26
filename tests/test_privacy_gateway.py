@@ -3,6 +3,7 @@ output is never 'no PII found', and both-tiers-invalid means no write."""
 
 import json
 
+import httpx
 import pytest
 
 from house import email_ingest, privacy_gateway as pg
@@ -155,3 +156,37 @@ def test_a_cut_off_qwen_answer_is_no_answer(monkeypatch):
         pg.qwen_chat("text")
     reply["choices"][0]["finish_reason"] = "stop"
     assert pg.qwen_chat("text") == "[]"
+
+
+@pytest.mark.parametrize("host, ok", [
+    ("127.0.0.1", True), ("localhost", True), ("192.168.1.20", True), ("10.1.2.3", True), ("100.100.1.1", True),
+    ("[::1]", True), ("[fd00::1]", True), ("ollama", True), ("box.lan", True), ("box.local.", True),
+    ("8.8.8.8", False), ("172.32.0.1", False), ("ai.example.com", False), ("box.lan.example.com", False),
+    ("134744072", False), ("0x8080808", False), ("127.1.example", False), ("[2001:4860::1]", False), ("", False)])
+def test_the_local_model_has_to_be_in_the_house(monkeypatch, host, ok):
+    from house import config
+    assert config.is_at_home(host) is ok
+
+
+@pytest.mark.parametrize("base", ["https://ai.example.com/v1", "http://box.lan@ai.example.com", "http://box.lan:1@8.8.8.8"])
+def test_nothing_is_sent_to_a_model_outside(monkeypatch, base):
+    from house import config
+    sent = []
+    monkeypatch.setattr(httpx, "post", lambda url, **k: sent.append(k["trust_env"]) or httpx.Response(
+        200, request=httpx.Request("POST", url), json={"choices": [{"message": {"content": "[]"}}], "response": "[]"}))
+    for name in ("QWEN_BASE", "OLLAMA_BASE"):
+        monkeypatch.setattr(config, name, base)
+    for ask in (pg.qwen_chat, pg.ollama_generate, lambda text: pg.make_pii_detector_agent()):
+        with pytest.raises(RuntimeError, match="not in this house"):
+            ask("Riley")
+    assert sent == []
+    monkeypatch.setattr(config, "MODEL_MAY_BE_OUTSIDE", True)
+    assert pg.qwen_chat("x") == "[]" and sent == [False]
+
+
+def test_the_agent_does_not_ask_through_a_proxy(monkeypatch):
+    from house import config
+    monkeypatch.setattr(config, "QWEN_BASE", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:1")
+    with pytest.raises(RuntimeError, match="proxy"):
+        pg.make_pii_detector_agent()

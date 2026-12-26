@@ -22,6 +22,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from google.cloud import firestore
 
 from datetime import datetime, timedelta, timezone
 
@@ -112,11 +113,27 @@ async def run_manual(
     )
 
 
+def _decide_open(slip_ref: Any, status: str) -> bool:
+    """Only while nobody has answered. A No stays a No, and what went out is not queued again."""
+
+    @firestore.transactional
+    def _run(tx) -> bool:
+        slip = slip_ref.get(transaction=tx).to_dict() or {}
+        if slip.get("status") not in ("pending", "notified"):
+            return False
+        tx.update(slip_ref, {"status": status, "decided_via": "console", "decided_at": firestore.SERVER_TIMESTAMP})
+        tx.update(db().collection(ACTIONS).document(slip["action_id"]), {"status": status})
+        return True
+
+    return _run(db().transaction())
+
+
 @api.get("/slip/{slip_id}/{decision}")
 async def decide_slip(slip_id: str, decision: str, request: Request) -> dict[str, Any]:
     """Console-approval standby path (primary path is the HA actionable
     notification handled house-side). Approving flips the underlying action to
-    approved; the house poller does the rest."""
+    approved. In a real house the poller still asks on the phone, unless
+    ACCEPT_WEB_APPROVAL=1 is set there."""
     _verify_trigger_token(request)
     if decision not in ("approve", "deny"):
         raise HTTPException(400, "decision must be approve|deny")
@@ -125,10 +142,8 @@ async def decide_slip(slip_id: str, decision: str, request: Request) -> dict[str
     if not snap.exists:
         raise HTTPException(404, "no such permission slip")
     status = "approved" if decision == "approve" else "denied"
-    slip_ref.update({"status": status, "decided_via": "console"})
-    db().collection(ACTIONS).document((snap.to_dict() or {})["action_id"]).update(
-        {"status": status if status == "approved" else "denied"}
-    )
+    if not _decide_open(slip_ref, status):
+        raise HTTPException(409, "this one was already decided")
     return {"slip": slip_id, "status": status, "decided_via": "console"}
 
 

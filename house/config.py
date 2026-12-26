@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-import socket
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -19,7 +19,6 @@ load_dotenv(REPO_ROOT / "house" / ".env")
 load_dotenv(REPO_ROOT / ".env")
 
 SIMULATED = os.environ.get("SIMULATED_HOME") == "1"
-HOSTNAME = socket.gethostname()
 
 
 def is_yes(value: str | None) -> bool:
@@ -58,6 +57,9 @@ TOKEN_MAP_PATH = Path(
         else REPO_ROOT / "config" / "token_map.local.json"
     )
 )
+
+# Only the made-up family may go up with the made-up list (scrub.load_map_for_upload).
+MADE_UP_FAMILY = SIMULATED
 
 # Who is in the family and what role each has. Local only, like the token map.
 MEMBERS_PATH = Path(
@@ -114,6 +116,31 @@ GEMMA_NUM_CTX = int(os.environ.get("GEMMA_NUM_CTX", "8192"))
 QWEN_BASE = os.environ.get("QWEN_BASE", "http://127.0.0.1:8000/v1")
 QWEN_MODEL = os.environ.get("QWEN_MODEL", "qwen2.5-7b")
 GATEWAY_TIMEOUT_S = int(os.environ.get("GATEWAY_TIMEOUT_S", "240"))
+
+
+# A yes on the web page is only the cloud's word for it. Off: the house still asks on the phone.
+ACCEPT_WEB_APPROVAL = os.environ.get("ACCEPT_WEB_APPROVAL") == "1"
+
+# Names and mail go to the local model before outside names are taken out, so it has to be in the house.
+MODEL_MAY_BE_OUTSIDE = os.environ.get("MODEL_MAY_BE_OUTSIDE") == "1"
+_HOME_NETWORKS = [ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16",
+    "100.64.0.0/10",                    # Tailscale
+    "::1/128", "fc00::/7", "fe80::/10")]
+
+
+def is_at_home(host: str) -> bool:
+    """By the name or address alone: this machine, a home network, or a name that only exists in one."""
+    host = host.strip("[]").rstrip(".").lower()
+    try:
+        address = ip_address(host.partition("%")[0])
+        return any(address in network for network in _HOME_NETWORKS)
+    except ValueError:
+        pass
+    if "." in host:
+        return host.endswith((".lan", ".local", ".home", ".home.arpa", ".internal", ".localhost"))
+    # One word is a machine at home or a container. "134744072" and "0x8080808" are addresses in disguise.
+    return bool(host) and not host.isdigit() and not host.startswith("0x")
 
 
 def refuse_save_only() -> None:
