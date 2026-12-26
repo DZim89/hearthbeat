@@ -5,15 +5,55 @@ inside the run's own server-timestamp window, with only a disclosed ±10s
 clock-skew tolerance. Missing timestamps show nothing."""
 
 from datetime import datetime, timedelta, timezone
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 from app.server import _within_run_window
 
 T0 = datetime(2026, 8, 31, 13, 45, tzinfo=timezone.utc)
 T_END = T0 + timedelta(minutes=3)
+ROOT = Path(__file__).resolve().parents[1]
+# Empty home so ambient ADC under the developer workstation HOME cannot leak in.
+_CLEAN_HOME = tempfile.mkdtemp(prefix="hearthbeat-test-home-")
 
 
 def _doc(offset_s):
     return {"created_at": T0 + timedelta(seconds=offset_s)}
+
+
+def _clean_subprocess_env(**extra: str) -> dict[str, str]:
+    """Minimal env for isolated FastAPI checks — no ambient Google/token bleed."""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": _CLEAN_HOME,
+        "USERPROFILE": _CLEAN_HOME,
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
+        "PYTHONPATH": str(ROOT),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    # Preserve Windows process-bootstrap vars when present (CI is Linux).
+    for key in ("SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "COMSPEC"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    env.update(extra)
+    return env
+
+
+def _run_isolated(script: str, env: dict[str, str]) -> None:
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
 
 
 def test_row_inside_window_shown():
@@ -107,3 +147,78 @@ def test_pure_scheduled_with_history_renders_green():
     assert label == "scheduled"
     assert cls == "scheduled"
     assert by == "sa@x"
+
+
+def test_health_is_public_liveness():
+    """Cloud Scheduler / compose kickoff probe the process here. Keep it
+    public, secret-free, and 200 as long as the worker is up — even when
+    Google/Firestore credential env vars are absent.
+
+    Import runs in a fresh subprocess with a minimal env so ambient host
+    credentials cannot leak into the check.
+    """
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "with TestClient(api) as client:\n"
+        "    r = client.get('/health')\n"
+        "assert r.status_code == 200\n"
+        "body = r.json()\n"
+        "assert body['ok'] == 'true'\n"
+        "assert body['service'] == 'hearthbeat'\n"
+    )
+    _run_isolated(script, _clean_subprocess_env())
+
+
+def test_trigger_rejects_missing_token_without_credentials():
+    """Manual /trigger stays closed when HEARTH_TRIGGER_TOKEN is unset."""
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "with TestClient(api) as client:\n"
+        "    r = client.post('/trigger')\n"
+        "assert r.status_code == 403\n"
+    )
+    _run_isolated(script, _clean_subprocess_env())
+
+
+def test_trigger_rejects_mismatched_token_without_credentials():
+    """Wrong X-Hearth-Token also stays closed outside simulated mode."""
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "with TestClient(api) as client:\n"
+        "    r = client.post('/trigger', headers={'X-Hearth-Token': 'wrong-token'})\n"
+        "assert r.status_code == 403\n"
+    )
+    _run_isolated(script, _clean_subprocess_env(HEARTH_TRIGGER_TOKEN="expected-token"))
+
+
+def test_trigger_valid_token_passes_auth_without_credentials():
+    """Correct X-Hearth-Token clears auth; missing egress guard then 500s
+    before any run is claimed (no Firestore touch required for this assert)."""
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "with TestClient(api) as client:\n"
+        "    r = client.post('/trigger', headers={'X-Hearth-Token': 'expected-token'})\n"
+        "assert r.status_code == 500, r.text\n"
+        "assert 'egress' in r.json()['detail'].lower()\n"
+    )
+    _run_isolated(script, _clean_subprocess_env(HEARTH_TRIGGER_TOKEN="expected-token"))
+
+
+def test_trigger_simulated_home_skips_token_without_credentials():
+    """SIMULATED_HOME=1 opens manual trigger auth; without the emulator host
+    the request clears the token gate then hits the judge-mode db() guard."""
+    script = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.server import api\n"
+        "with TestClient(api) as client:\n"
+        "    try:\n"
+        "        client.post('/trigger')\n"
+        "        raise AssertionError('expected FIRESTORE_EMULATOR_HOST RuntimeError')\n"
+        "    except RuntimeError as exc:\n"
+        "        assert 'FIRESTORE_EMULATOR_HOST' in str(exc), exc\n"
+    )
+    _run_isolated(script, _clean_subprocess_env(SIMULATED_HOME="1"))

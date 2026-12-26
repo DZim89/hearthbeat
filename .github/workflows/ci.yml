@@ -1,0 +1,43 @@
+# Offline unit checks for the household-ops agent.
+# No secrets, no Google credentials, no house. Emulator pipeline tests skip
+# unless FIRESTORE_EMULATOR_HOST is set (compose / live judge mode).
+#
+# Action pins match the sibling CI PR's SHA digests so #3/#4 do not fight over
+# floating major tags. Lint stays on #3: that branch already rewrites the
+# app/house modules that current ruff fails on; adding ruff here without those
+# fixes just reds every push.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install (frozen lockfile + test extras)
+        run: uv sync --frozen --group dev
+
+      - name: Policy, privacy, health, and kickoff tests
+        run: uv run --frozen pytest -q
