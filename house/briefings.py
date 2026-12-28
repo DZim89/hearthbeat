@@ -2,8 +2,8 @@
 
 The cloud writes one list of facts, each tagged with who it is about and what
 kind of fact it is. Pure code here picks what one person may see. No model
-decides that, and the cloud never learns who is a child: roles live in
-config/members.local.yaml, which stays on the house machine.
+decides that. Roles and ages live in config/members.local.yaml, which stays on the
+house machine. The cloud sees only tokens, though one like [[P_KID1]] says a lot.
 
 Default-deny. A fact reaches a child only if every check passes; anything else
 stays in the full briefing that the adults get. See docs/BRIEFINGS.md.

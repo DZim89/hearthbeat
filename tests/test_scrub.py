@@ -148,7 +148,7 @@ def test_identifier_concatenations_scrubbed(tmap):
 
 def test_unknown_token_smuggling_detected(tmap):
     # A model-invented [[P_CASEY]] must NOT be treated as a safe token — its
-    # inner text is scanned like plain text (the [[P_DONNY]] incident).
+    # inner text is scanned like plain text (this happened once).
     with pytest.raises(scrub.ScrubLeakError):
         scrub.assert_clean("[[P_CASEY]] is currently home", tmap)
     hashes = set(scrub.salted_alias_hashes(tmap))

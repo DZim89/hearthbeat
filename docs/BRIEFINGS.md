@@ -11,8 +11,9 @@ A child gets only their own items.
 2. The critic checks who each fact is about. If it does not pass the plan, no facts
    leave the cloud, and only the adults are briefed that day.
 3. The facts travel with the household lead's briefing. The house picks, in plain code, what each person may see (`house/briefings.py`).
-   Roles stay in a file on the house machine, so the cloud never learns who is a
-   child or how old anyone is.
+   Roles and ages stay in a file on the house machine and are not sent to the cloud. The tokens
+   are, and ones like `[[P_KID1]]` or `[[P_MOM]]` say who is a child. If the cloud should not
+   know that either, use plain ones in your token map, like `[[P_1]]`.
 
 A child sees a fact only if **all** of these hold:
 

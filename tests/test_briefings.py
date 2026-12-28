@@ -4,6 +4,7 @@ import asyncio
 import itertools
 import json
 from datetime import date, datetime, timedelta
+from fnmatch import fnmatch
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -323,5 +324,8 @@ def test_a_plan_the_critic_passed_is_not_rewritten(change, kept):
 
 
 def test_real_family_roles_are_never_committed():
-    for name in (".gitignore", ".dockerignore", ".gcloudignore"):
-        assert "config/members.local.yaml" in (ROOT / name).read_text().splitlines()
+    private = {line for line in (ROOT / ".gitignore").read_text().splitlines() if line.startswith("config/")}
+    assert private == {f"config/{name}" for name in ("token_map.local.json", "members.local.yaml", "ahead.local.yaml")}
+    for name in (".dockerignore", ".gcloudignore"):     # nor built into an image
+        rules = (ROOT / name).read_text().splitlines()
+        assert all(any(fnmatch(path, rule) for rule in rules) for path in private), name

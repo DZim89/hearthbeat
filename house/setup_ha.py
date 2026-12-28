@@ -44,8 +44,8 @@ AUTOMATION = {
 def verify() -> bool:
     ok = True
     for eid, label in [
-        (config.CALENDAR_ENTITY, "Local Calendar (Donny UI act #3)"),
-        (config.APPROVAL_HELPER, "approval helper (Donny UI act #4)"),
+        (config.CALENDAR_ENTITY, "Local Calendar (add it by hand in Home Assistant)"),
+        (config.APPROVAL_HELPER, "approval helper (add it by hand in Home Assistant)"),
     ]:
         state = ha.get_state(eid)
         print(f"  {eid}: {'OK — ' + str(state.get('state')) if state else 'MISSING — ' + label}")

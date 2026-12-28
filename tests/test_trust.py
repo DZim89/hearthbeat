@@ -144,6 +144,7 @@ class House:
     def approve(self, times=1):
         for _ in range(times):
             self.tap(f"HEARTH_APPROVE_{self.message()}")
+            self.now += timedelta(days=1)           # only one a day counts
 
     def deny(self):
         self.tap(f"HEARTH_DENY_{self.message()}")
@@ -174,10 +175,32 @@ def test_five_in_a_row_earns_one_question(house):
     assert not house.titled("question")
     house.approve(1)
     [question] = house.titled("question")
-    assert "5 messages to Grandma Pat in a row" in question["message"] and "[[" not in question["message"]
+    assert "messages to Grandma Pat on 5 days, with no denial in between" in question["message"] and "[[" not in question["message"]
     house.approve(6)
     assert len(house.titled("question")) == 1       # no answer means no, and it is not repeated
     assert house.status(house.message()) == "awaiting_approval"
+
+
+def test_one_morning_is_not_enough(house):
+    def yes(times=1):
+        for _ in range(times):
+            house.tap(f"HEARTH_APPROVE_{house.message()}")
+
+    def count():
+        return json.loads(config.TRUST_PATH.read_text())[KIND]["in_a_row"]
+
+    yes(8)
+    assert count() == 1 and not house.titled("question")
+    house.now = house.now.replace(hour=23, minute=59) - timedelta(hours=2, minutes=30)     # the family's own day
+    yes()
+    assert count() == 1
+    house.deny()
+    yes()
+    assert count() == 0                             # today's was used up, and the denial still counts
+    for day in range(1, 6):
+        house.now += timedelta(days=1)
+        yes(2)
+        assert count() == day and len(house.titled("question")) == (day == 5)
 
 
 def test_a_denial_starts_the_count_over(house):
@@ -192,7 +215,7 @@ def test_a_denial_starts_the_count_over(house):
 def test_yes_sends_without_asking_and_says_so(house):
     house.approve(5)
     house.tap(house.button("Yes, send them"))
-    assert "without asking until June 1." in house.sent[-1]["message"]
+    assert "without asking until June 6." in house.sent[-1]["message"]
     house.sent.clear()
     key = house.message("Dinner at 6?")
     assert house.status(key) == "done" and not house.titled("permission slip")
@@ -305,10 +328,10 @@ def test_the_day_is_the_households_day_not_utc(house):
 
 def test_a_message_from_another_day_never_goes_by_itself(house):
     house.trusted()
-    for run_id in ("2027-03-01", "2027-03-04"):         # too old to ask about, or a clock that is wrong
+    for run_id in ("2027-03-06", "2027-03-09"):         # too old to ask about, or a clock that is wrong
         assert house.status(house.message("Pick up at 3 today?", run_id=run_id)) == "refused_by_house"
     assert house.status(house.message("Pick up at 3 today?", run_id="manual-dinner")) == "awaiting_approval"
-    assert house.status(house.message(run_id="2027-03-03")) == "done"
+    assert house.status(house.message(run_id="2027-03-08")) == "done"
 
 
 @pytest.mark.parametrize("junk", ["oops", 5, [1], None, {}, {"action_type": ["x"]}])
@@ -414,7 +437,8 @@ def test_two_pollers_count_a_tap_once_and_lose_none(house, monkeypatch):
     monkeypatch.setattr(poller.ha, "call_service", call)
     assert _together(poller.cycle, poller.cycle, poller.cycle) == [None] * 3
     assert clear == taps
-    assert json.loads(config.TRUST_PATH.read_text())[KIND]["in_a_row"] == 4
+    assert all(house.db[poller.SLIPS][k]["status"] == "approved" for k in keys)
+    assert json.loads(config.TRUST_PATH.read_text())[KIND]["in_a_row"] == 3     # one a day counts
 
 
 def test_a_report_in_another_poller_does_not_undo_a_stop(house, monkeypatch):
@@ -521,7 +545,7 @@ def test_an_old_yes_changes_nothing(house, monkeypatch):
     yes = f"{trust.YES}{trust._id(KIND)}"
     house.now += timedelta(days=30)
     house.tap(yes)
-    assert "until June 1." in house.sent[-1]["message"] and config.TRUST_PATH.read_text() == before
+    assert "until June 6." in house.sent[-1]["message"] and config.TRUST_PATH.read_text() == before
     house.now += timedelta(days=90)
     house.sent.clear()
     house.tap(yes)
@@ -551,7 +575,7 @@ def test_buttons_fit_the_home_assistant_helper():
 
 def test_command_line_stops_and_reopens(house, capsys):
     house.trusted()
-    assert trust.main([]) == 0 and "trusted until 2027-06-01" in capsys.readouterr().out
+    assert trust.main([]) == 0 and "trusted until 2027-06-06" in capsys.readouterr().out
     trust.main(["ask-again"])                       # leaves what is trusted alone
     assert house.status(house.message()) == "done"
     house.now += timedelta(days=1)

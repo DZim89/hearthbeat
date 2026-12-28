@@ -1,8 +1,8 @@
 # Trust that is earned
 
 Added after the contest entry (tag `submission-2026-08-31`), as stage 3 of "What's
-next". Approving the same kind of message every day gets old. After five
-approvals in a row, Hearthbeat asks once whether it may send that kind by itself.
+next". Approving the same kind of message every day gets old. After approvals
+on five days, with no denial in between, Hearthbeat asks once whether it may send that kind by itself.
 
 **Switched off for now.** A message for Grandma reaches only the lead's phone, as a draft to forward, so
 "sent without asking" would not be true. `may_earn` in `config/policy.yaml` is empty until messages can reach
@@ -12,14 +12,14 @@ the person themselves. The rest of this page is how it works once a kind is list
 
 1. A "kind" is one action to one person, like a message to Grandma. Only the kinds
    listed under `earned_trust` in `config/policy.yaml` can earn trust.
-2. Each approval on the lead's phone counts. One denial starts the count over.
+2. An approval on the lead's phone counts, at most one a day. One denial starts the count over.
 3. At five, the phone gets one question with two buttons.
    - **Yes, send them:** the house stops asking for 90 days.
    - **No, keep asking:** the house keeps asking, and never suggests it again.
    - No answer means no. The question is not repeated.
 4. Every message sent this way is reported to the lead with an **Ask me again**
    button, also when it is not certain that it went out. One tap ends the trust, and it is not suggested again.
-5. After 90 days it ends by itself. Five new approvals can earn it again.
+5. After 90 days it ends by itself. Approvals on five more days can earn it again.
 
 ## Even with trust, the house still asks when
 

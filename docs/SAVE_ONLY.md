@@ -1,7 +1,8 @@
 # Save only: look at the real house without touching it
 
 `SAVE_ONLY=1` in `house/.env` turns every message and every change into a line in a file.
-Home Assistant is still read. Nothing at home changes and no phone rings.
+Home Assistant is still read. Nothing at home changes and no phone rings. The two programs that upload
+to the cloud do not start while it is on.
 
 ## One look
 
@@ -34,7 +35,8 @@ something. `data/` is gitignored. The messages hold real names, so only your use
   items and whether the lead is home.
 - The [to-do list](DONE_AND_UNDO.md), if `TODO_ENTITY` is set.
 
-Titles from the calendar and from what is playing go to the local model, which is part of the house.
+Titles from the calendar and from what is playing go to the local model. Its address has to be in the house (this
+machine, a private address, or a name like `box.lan`), unless `MODEL_MAY_BE_OUTSIDE=1` is set.
 
 ## Why nothing can get out
 

@@ -1,4 +1,4 @@
-"""Shared config for the house-side processes (DadsPC WSL / judge container).
+"""Shared config for the house-side processes (the house machine / the judge container).
 
 Secrets come from house/.env (gitignored) or, on the real house machine, fall
 back to the operator's local agent vault. NOTHING here ever reaches the repo

@@ -9,8 +9,10 @@ Every POLL_SECONDS the poller:
   3. reads the approval helper entity that an additive HA automation fills when
      a notification button is tapped, and flips the slip + action accordingly.
 
-No inbound socket exists anywhere in the house. Compromise the cloud and the
-worst you can do is add an action the whitelist refuses."""
+No inbound socket exists anywhere in the house. Whoever breaks into the cloud can
+still add actions that the policy allows without asking, like pausing the TV, a calendar
+entry or a briefing to the lead with any text, and can ask the lead things. They
+cannot answer for the lead, and anything else is refused here."""
 
 from __future__ import annotations
 

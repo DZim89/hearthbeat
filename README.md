@@ -109,7 +109,7 @@ request is checked against the configured protected-alias hash set. Three layers
 
 | Layer | Where | What it does |
 |---|---|---|
-| Deterministic token map | house | `Riley → [[P_KID1]]`, applied **before and after** the model pass; `assert_clean` hard-fails on any survivor on the intended runtime path. The real map is gitignored — this repo ships a fixture family. |
+| Deterministic token map | house | `Riley → [[P_KID1]]`, applied **before and after** the model pass; then `assert_clean` stops the upload if a listed name is still there, also inside an id. It can miss a name of two to four letters with other letters stuck to it in running text, like "Samh" or "SAMTV". The real map is gitignored — this repo ships a fixture family. |
 | **Local Gemma 3** (ollama) | house | Scans for additional PII the family map cannot know — a teacher's name and phone number in a school email. Falls back to a local qwen server (`PRIVACY_TIER=qwen`) and the ledger records which tier did each pass. |
 | Salted-hash egress guard | cloud | `before_model_callback` scans every instrumented outbound Vertex request against salted SHA-256 hashes of the configured protected names — the guard stores and compares salted alias hashes. A match blocks the model call and fails the run. |
 
@@ -135,7 +135,9 @@ We think demo honesty is an architectural property, not an editing choice:
 - `run_id = date` with a Firestore `create()` precondition: re-fired crons
   no-op or resume from stage checkpoints; content-hashed `create()` makes
   action dispatch idempotent under the retry paths we tested (we killed the
-  service mid-run and re-fired it; zero duplicates).
+  service mid-run and re-fired it; zero duplicates). That is about planning.
+  Carrying out has its own record in the house: if it is cut off halfway, it
+  says that a message may have gone out and does not send it again.
 
 ## The action path (pull, never push)
 

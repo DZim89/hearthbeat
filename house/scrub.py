@@ -30,7 +30,7 @@ REDACTED_RE = re.compile(r"\[\[REDACTED_\d+\]\]")
 
 # Person aliases of this length or more are ALSO scrubbed as bare substrings
 # (no word boundary): entity ids and identifiers glue names to suffixes
-# ('donnys_pixel', 'person.donnyz') and a boundary regex sails right past
+# ('rileys_phone', 'person.rileyh') and a boundary regex sails right past
 # them. Over-firing inside a rare English word is the safe direction.
 SUBSTRING_MIN_LEN = 5
 
@@ -148,7 +148,7 @@ def _spelled(alias: str, gap: str) -> str:
 
 def _alias_regex(alias: str, gap: str = "") -> re.Pattern:
     # Word-boundary, case-insensitive. Handles multi-word aliases and possessives
-    # ("Donny's" still matches the alias "Donny").
+    # ("Riley's" still matches the alias "Riley").
     return re.compile(
         rf"(?<![A-Za-z0-9]){_spelled(alias, gap)}(?![A-Za-z0-9])", re.IGNORECASE
     )
@@ -262,7 +262,7 @@ def _apply_once(text: str, tmap: TokenMap, gap: str) -> tuple[str, int]:
 
         text = _outside_tokens(text, _sub)
     # Second pass: bare-substring scrub for identifying person names, so
-    # 'donnys_pixel' / 'person.donnyz' style concatenations cannot slip through.
+    # 'rileys_phone' / 'person.rileyh' style concatenations cannot slip through.
     for alias, token in tmap.substring_aliases():
         rx = re.compile(_spelled(alias, gap), re.IGNORECASE)
 
@@ -347,7 +347,7 @@ def redact_spans(text: str, spans: list[str], known_tokens: frozenset[str] = fro
 
 def _neutralize_tokens(text: str, known_tokens: frozenset[str]) -> str:
     """Remove KNOWN tokens (they are the safe form) but UNWRAP unknown ones:
-    a smuggled [[P_DONNY]] becomes ' P DONNY ' and gets scanned as plain text."""
+    a smuggled [[P_RILEY]] becomes ' P RILEY ' and gets scanned as plain text."""
 
     def repl(m: re.Match) -> str:
         tok = m.group(0)
@@ -427,9 +427,9 @@ def scan_hashed(
 
     The configured alias set is stored as salted hashes rather than plaintext.
     KNOWN tokens are the safe form and are skipped; an UNKNOWN [[...]] (e.g. a
-    model-invented [[P_DONNY]]) is unwrapped and scanned as plain text. The word
+    model-invented [[P_RILEY]]) is unwrapped and scanned as plain text. The word
     regex is unicode-aware so non-ASCII names are not invisible.
-    Returns the number of matches (0 == provably clean w.r.t. the map).
+    Returns the number of matches. 0 means that no listed name stands alone as a word.
     """
     text = _neutralize_tokens(text, known_tokens)
     words = re.findall(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", text, re.UNICODE)
