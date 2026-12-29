@@ -18,6 +18,7 @@ from house import config
 
 def main() -> None:
     config.refuse_save_only()
+    config.need_home_assistant()
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     if config.SIMULATED:
         config.OUTBOX_PATH.unlink(missing_ok=True)      # the same made-up day plays again

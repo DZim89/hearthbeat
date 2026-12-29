@@ -40,8 +40,7 @@ def main() -> dict[str, str]:
         tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     except Exception as e:  # noqa: BLE001
         sys.exit(f"[look] stopped: the token map {config.TOKEN_MAP_PATH.name} could not be read ({type(e).__name__})")
-    if not (config.HA_URL and config.HA_TOKEN):
-        sys.exit("[look] stopped: HA_URL or HA_TOKEN is not set")
+    config.need_home_assistant()
     try:                                # once, because Home Assistant counts and reports wrong tokens
         there = {s.get("entity_id") for s in ha.get_states()}
     except Exception as e:  # noqa: BLE001

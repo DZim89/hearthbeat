@@ -41,7 +41,8 @@ def save_to_file(name: str, text: str) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     path = config.SAVED_DIR / name
     with os.fdopen(os.open(path, flags, 0o600), "a", encoding="utf-8") as f:
-        os.chmod(path, 0o600)           # a file that was already there keeps its own mode
+        if os.name == "posix":          # a file that was already there keeps its own mode
+            os.fchmod(f.fileno(), 0o600)
         f.write(text + "\n")
 
 
