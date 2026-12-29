@@ -24,6 +24,7 @@ which tier did each pass — the demo stays honest.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -144,23 +145,25 @@ def _at_home(url: str) -> dict[str, Any]:
     return {"url": str(there.copy_with(host=address)), "headers": {"Host": there.netloc.decode()}}
 
 
-def ollama_generate(prompt: str, max_tokens: int = 512) -> str:
+def ollama_generate(prompt: str, max_tokens: int = 512, picture: bytes | None = None, model: str = "",
+                    timeout: float = 0) -> str:
     import httpx
 
     r = httpx.post(
         **_at_home(f"{config.OLLAMA_BASE}/api/generate"),
         json={
-            "model": config.GEMMA_MODEL,
+            "model": model or config.GEMMA_MODEL,
+            **({"images": [base64.b64encode(picture).decode()]} if picture else {}),
             "prompt": prompt,
             "stream": False,
             # Stay resident between the 15-min mirror cycles — a cold reload
             # under GPU contention can blow the timeout (observed live).
-            "keep_alive": "2h",
+            "keep_alive": "5m" if model else "2h",
             "options": {
                 "num_predict": max_tokens, "temperature": 0, "num_ctx": config.GEMMA_NUM_CTX,
             },
         },
-        timeout=config.GATEWAY_TIMEOUT_S,
+        timeout=timeout or config.GATEWAY_TIMEOUT_S,
         trust_env=False,                # a proxy could be outside
     )
     r.raise_for_status()

@@ -101,6 +101,11 @@ MAIL_SECONDS = int(os.environ.get("MAIL_SECONDS", "600"))
 GOOGLE_MAIL_CLIENT_ID = os.environ.get("GOOGLE_MAIL_CLIENT_ID", "")
 GOOGLE_MAIL_CLIENT_SECRET = os.environ.get("GOOGLE_MAIL_CLIENT_SECRET", "")
 MICROSOFT_MAIL_CLIENT_ID = os.environ.get("MICROSOFT_MAIL_CLIENT_ID", "")
+# How the family writes its wall calendar (house/wall_calendar.py), and the last reading that a person checked.
+WALL_RULES_PATH = Path(os.environ.get("WALL_RULES_PATH") or (
+    REPO_ROOT / "fixtures" / "wall_calendar.fixture.yaml" if SIMULATED else REPO_ROOT / "config" / "wall_calendar.local.yaml"))
+WALL_DIR = Path(os.environ.get("WALL_DIR", REPO_ROOT / "data" / "wall_calendar"))
+WALL_MODEL = os.environ.get("WALL_MODEL", "gemma4")     # in Ollama at home. It has to be able to look at pictures
 AHEAD_STATE_PATH = Path(os.environ.get("AHEAD_STATE_PATH", REPO_ROOT / "data" / "ahead.json"))
 # What was already sent, so that a lost connection does not send it twice (house/outbox.py).
 OUTBOX_PATH = Path(os.environ.get("OUTBOX_PATH", REPO_ROOT / "data" / "outbox.json"))

@@ -213,5 +213,6 @@ config/token_map.local.json
 config/members.local.yaml
 config/ahead.local.yaml
 config/sources.local.yaml
+config/wall_calendar.local.yaml
 house/.env
 data/

@@ -1,0 +1,9 @@
+# How an invented family writes its wall calendar (fixtures/wall_calendar.jpg). The real file is
+# config/wall_calendar.local.yaml on the house machine. It is gitignored. See docs/WALL_CALENDAR.md.
+
+worker: Casey                       # a time range on a day, like "7-11", is this person's work
+initials: { R: Riley, S: Sam }      # "R.ORTHO" is Riley's
+after_initial: [ortho, dentist]     # the words that an initial can stand before
+boxed: Payday                       # a drawn box around the number of a day
+means:                              # what else you were asked about. Empty: ignore it
+  "xx": ""
