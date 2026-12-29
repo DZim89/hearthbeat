@@ -36,7 +36,7 @@ something. `data/` is gitignored. The messages hold real names, so only your use
 - The [to-do list](DONE_AND_UNDO.md), if `TODO_ENTITY` is set.
 
 Titles from the calendar and from what is playing go to the local model. Its address has to be in the house (this
-machine or a private address, also behind a name), unless `MODEL_MAY_BE_OUTSIDE=1` is set.
+machine or a private address, also behind a name, or with https only as a number), unless `MODEL_MAY_BE_OUTSIDE=1` is set.
 
 ## Why nothing can get out
 

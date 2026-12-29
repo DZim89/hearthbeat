@@ -204,6 +204,17 @@ def test_the_prompt_goes_to_the_address_that_was_checked(names, monkeypatch):
     assert names == ["box.lan", "ollama"]
 
 
+def test_with_https_a_name_is_refused_because_it_would_be_looked_up_twice(names, monkeypatch):
+    from house import config
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: pytest.fail("sent"))
+    for name in ("QWEN_BASE", "OLLAMA_BASE"):
+        monkeypatch.setattr(config, name, "https://box.lan/v1")
+    for ask in (pg.qwen_chat, pg.ollama_generate, lambda text: pg.make_pii_detector_agent()):
+        with pytest.raises(RuntimeError, match="with https"):
+            ask("Riley")
+    assert pg._at_home("https://192.168.1.20/v1")["url"] == "https://192.168.1.20/v1"
+
+
 @pytest.mark.parametrize("base", ["https://ai.example.com/v1", "http://box.lan@ai.example.com", "http://box.lan:1@8.8.8.8"])
 def test_nothing_is_sent_to_a_model_outside(names, monkeypatch, base):
     from house import config

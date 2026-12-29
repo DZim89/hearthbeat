@@ -143,8 +143,8 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
 
 def unknown_people(snap: dict[str, Any], tmap: scrub.TokenMap) -> int:
     """People in Home Assistant whose id kept a name, or part of one, because the list does not know it."""
-    known = {pseudonym for _, pseudonym in tmap.entity_pairs()}
-    return sum(re.sub(r"(_\d+)+$", "", entity) not in known and entity not in known and not re.fullmatch(r"person\.(\[\[[A-Z0-9_]+\]\]|[_\d])+", entity)
+    known = "|".join(re.escape(pseudonym) for _, pseudonym in tmap.entity_pairs())
+    return sum(not re.fullmatch(rf"({known})(_\d+)*", entity) and not re.fullmatch(r"person\.(\[\[[A-Z0-9_]+\]\]|[_\d])+", entity)
                for entity in snap["presence"])
 
 

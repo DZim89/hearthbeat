@@ -318,9 +318,10 @@ def test_a_person_who_is_not_on_the_list_stops_the_upload(monkeypatch):
 
 @pytest.mark.parametrize("entity, known", [
     ("person.[[P_KID1]]", True), ("person.[[P_KID1]]_2", True), ("person.[[P_KID1]]_[[FAMILY]]", True), ("person.kid9", True), ("person.kid9_2", True),
+    ("person.member_1", True), ("person.member_1_2", True), ("person.member_2", False), ("person.member", False),
     ("person.kid9_novak", False),
     ("person.[[P_KID1]]_novak", False), ("person.[[S_SCHOOL]]_teacher_brook", False), ("person.zelda", False)])
 def test_a_person_is_known_only_if_the_whole_id_is(entity, known):
     from house import snapshot_mirror
-    tmap = scrub.TokenMap(1, "s", [scrub.MapEntry("[[P_KID9]]", "person", ["Zed"], {"person.rh2011": "person.kid9"})])
+    tmap = scrub.TokenMap(1, "s", [scrub.MapEntry("[[P_KID9]]", "person", ["Zed"], {"person.rh2011": "person.kid9", "person.rh2012": "person.member_1"})])
     assert snapshot_mirror.unknown_people({"presence": {entity: "home"}}, tmap) == (not known)

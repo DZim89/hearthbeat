@@ -133,8 +133,9 @@ def _at_home(url: str) -> dict[str, Any]:
         raise RuntimeError("the name of the local model's machine could not be looked up") from e
     if not found or not all(config.is_at_home(address) for address in found):
         raise RuntimeError("the address of the local model is not in this house (OLLAMA_BASE, QWEN_BASE)")
-    if there.scheme == "https":
-        return {"url": url}             # the certificate shows that it is the machine with that name
+    if there.scheme == "https" and not config.is_at_home(there.host):
+        # Its certificate is for the name, so the name would have to be looked up a second time.
+        raise RuntimeError("with https, the local model needs a number as its address, not a name (OLLAMA_BASE, QWEN_BASE)")
     address = min(found, key=lambda a: (":" in a, a))       # IPv4 first: many local models listen only there
     return {"url": str(there.copy_with(host=address)), "headers": {"Host": there.netloc.decode()}}
 
