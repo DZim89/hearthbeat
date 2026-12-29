@@ -6,7 +6,6 @@ an angle. ffmpeg opens the photo and cuts it, so no picture library is needed.
 
 from __future__ import annotations
 
-import random
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -142,74 +141,88 @@ class _Search:
                 found.append(((u, v), (x + d, y) if upright else (x, y + d)))
         return found
 
-    def fit(self, corners: list[Point], rows: int) -> tuple[float, list[float]]:
+    def fit(self, corners: list[Point], columns: int, rows: int) -> tuple[float, list[float]]:
         """(share of the lines that is really there, view), from a rough guess of the four corners."""
-        view = _fit(list(zip([(0, 0), (1, 0), (1, 1), (0, 1)], corners, strict=True)))
-        cell = min(abs(corners[1][0] - corners[0][0]) / COLUMNS, abs(corners[3][1] - corners[0][1]) / rows)
+        view = _fit(list(zip(CORNERS, corners, strict=True)))
+        cell = min(abs(corners[1][0] - corners[0][0]) / columns, abs(corners[3][1] - corners[0][1]) / rows)
         share = 0.0
         for part in (0.42, 0.42, 0.3, 0.2, 0.12, 0.08, 0.05, 0.05):
             reach = max(3, round(cell * part))
-            pairs = [p for i in range(COLUMNS + 1) for p in self.line(view, i / COLUMNS, True, reach)]
+            pairs = [p for i in range(columns + 1) for p in self.line(view, i / columns, True, reach)]
             pairs += [p for j in range(rows + 1) for p in self.line(view, j / rows, False, reach)]
-            share = len(pairs) / ((COLUMNS + rows + 2) * PIECES)
-            if len(pairs) < 40:
+            share = len(pairs) / ((columns + rows + 2) * PIECES)
+            if share < 0.5:
                 return 0.0, view
             view = _fit(pairs)
             # Once more without what is far off: a word or a cross is dark too.
             near = [(a, b) for a, b in pairs if abs(see(view, *a)[0] - b[0]) + abs(see(view, *a)[1] - b[1]) < max(3, reach / 2)]
-            if len(near) >= 40:
+            if len(near) >= len(pairs) / 2:
                 view = _fit(near)
         return share, view
 
+    def grow(self, view: list[float], columns: int, rows: int) -> tuple[list[float], int, int]:
+        """Moves each edge outwards for as long as there is one more row or column of boxes."""
+        left, top, right, bottom = 0, 0, columns, rows
 
+        def there(at: int, upright: bool, before: bool) -> bool:
+            """A line there, and the lines across it go on up to it. Otherwise it is the frame, or the line of the header."""
+            count, others, first, last = (columns, rows, top, bottom) if upright else (rows, columns, left, right)
+            size = abs(see(view, 1, 0)[0] - see(view, 0, 0)[0]) / columns, abs(see(view, 0, 1)[1] - see(view, 0, 0)[1]) / rows
+            reach = max(3, round(min(size) * 0.08))
+            spots = [first + (k + 0.5) * (last - first) / PIECES for k in range(PIECES)]
+            line = [self._shift(view, *((at / count, o / others) if upright else (o / others, at / count)), upright, reach) for o in spots]
+            middle = (at + (0.5 if before else -0.5)) / count
+            across = [self._shift(view, *((middle, o / others) if upright else (o / others, middle)), not upright, reach)
+                      for o in range(first, last + 1)]
+            return sum(d is not None for d in line) >= 0.8 * PIECES and sum(d is not None for d in across) >= len(across) - 1
+
+        while True:
+            was = left, top, right, bottom
+            right += right - left < COLUMNS and there(right + 1, True, False)
+            left -= right - left < COLUMNS and there(left - 1, True, True)
+            bottom += bottom - top < 7 and there(bottom + 1, False, False)
+            top -= bottom - top < 7 and there(top - 1, False, True)
+            if was == (left, top, right, bottom):
+                break
+            # What is further out is found better from a larger piece.
+            corners = [see(view, (left + u * (right - left)) / columns, (top + v * (bottom - top)) / rows) for u, v in CORNERS]
+            columns, rows = right - left, bottom - top
+            left, top, right, bottom = 0, 0, columns, rows
+            view = self.fit(corners, columns, rows)[1]
+        return view, columns, rows
+
+
+CORNERS = [(0, 0), (1, 0), (1, 1), (0, 1)]
 ENOUGH = 0.85                   # of all pieces of all lines have to be there
-TRIES = 60                      # a guess that is half a box off finds the wrong line, so it is shaken and tried again
 
 
-def find(grey: Grey, guess: list[Point]) -> tuple[list[float], int]:
-    """(view, number of rows). `guess`: the corners of the table of days, clockwise from the upper left, as shares of the photo."""
-    search, shake = _Search(grey), random.Random(1)
-    corners = [(x * grey.width, y * grey.height) for x, y in guess]
-    wide, high = abs(corners[1][0] - corners[0][0]), abs(corners[3][1] - corners[0][1])
+def find(grey: Grey) -> tuple[list[float], int]:
+    """(view, number of rows). Starts from a few boxes somewhere in the photo and lets them grow to the whole table."""
+    search = _Search(grey)
     best: tuple[float, list[float], int] = (0.0, [], 0)
-    for i in range(TRIES):
-        off = 0.06 * min(1.0, i / 20)
-        start = [(x + shake.uniform(-off, off) * wide, y + shake.uniform(-off, off) * high) for x, y in corners]
-        rows = (5, 6, 5, 4)[i % 4] if i else 5
-        try:
-            share, view = search.fit(start, rows)
-            if share < ENOUGH:
-                continue
-            view, rows = _all_rows(search, view, rows)
-            share, view = search.fit([see(view, *c) for c in ((0, 0), (1, 0), (1, 1), (0, 1))], rows)
-        except (NoTable, ZeroDivisionError, OverflowError):
-            continue
-        if share > best[0]:
-            best = share, view, rows
-        if share >= 0.95:
-            break
-    if best[0] < ENOUGH or not 4 <= best[2] <= 6:
+    for part in (0.11, 0.095, 0.125, 0.08, 0.14, 0.068):            # a day's width, as a share of the photo's
+        for shape in (0.85, 0.65, 1.1):                             # and its height, as a share of that
+            wide = part * grey.width
+            high = shape * wide
+            for x, y in ((0.5, 0.55), (0.4, 0.45), (0.6, 0.45), (0.4, 0.65), (0.6, 0.65)):
+                x, y = x * grey.width - 1.5 * wide, y * grey.height - high
+                try:
+                    share, view = search.fit([(x + 3 * wide * u, y + 2 * high * v) for u, v in CORNERS], 3, 2)
+                    if share < ENOUGH:
+                        continue
+                    view, columns, rows = search.grow(view, 3, 2)
+                    if columns != COLUMNS or not 4 <= rows <= 6:
+                        continue
+                    share, view = search.fit([see(view, *c) for c in CORNERS], columns, rows)
+                except (NoTable, ZeroDivisionError, OverflowError):
+                    continue
+                if share > best[0]:
+                    best = share, view, rows
+                if share >= 0.95:
+                    return view, rows
+    if best[0] < ENOUGH:
         raise NoTable("the lines of the calendar were not found")
     return best[1], best[2]
-
-
-def _all_rows(search: _Search, view: list[float], rows: int) -> tuple[list[float], int]:
-    """Moves the upper and lower edge to where the last line of the days is, one row at a time."""
-    top, bottom = 0, rows
-
-    def there(row: int) -> bool:
-        reach = max(3, round(abs(see(view, 0, 1)[1] - see(view, 0, 0)[1]) / rows * 0.08))
-        level = len(search.line(view, row / rows, False, reach)) / PIECES
-        # Also the upright lines have to go on, or it is the frame or the line of the header.
-        middle = [search._shift(view, i / COLUMNS, (row + (0.5 if row < top else -0.5)) / rows, True, reach) for i in range(COLUMNS + 1)]
-        return level >= 0.8 and sum(d is not None for d in middle) >= COLUMNS - 1
-
-    while bottom < 7 and there(bottom + 1):
-        bottom += 1
-    while bottom - top < 7 and there(top - 1):
-        top -= 1
-    corners = [see(view, u, v / rows) for u, v in ((0, top), (1, top), (1, bottom), (0, bottom))]
-    return _fit(list(zip([(0, 0), (1, 0), (1, 1), (0, 1)], corners, strict=True))), bottom - top
 
 
 # ---- cutting ----------------------------------------------------------------
@@ -265,11 +278,6 @@ def colors(photo: Path, view: list[float], grey: Grey, rows: int, cell: tuple[in
     if len(data) != 3 * width * round(cell[1] * (rows + 2 * EDGE)):
         raise NoTable("the photo could not be cut")
     return Colors(width, data, cell)
-
-
-def small(photo: Path) -> bytes:
-    """The whole photo, small enough for the model."""
-    return _ffmpeg("-i", str(photo), "-frames:v", "1", "-vf", "scale=1000:-2", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "-")
 
 
 # ---- the ink itself ---------------------------------------------------------

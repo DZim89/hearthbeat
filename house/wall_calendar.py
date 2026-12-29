@@ -30,14 +30,6 @@ from app.policy import load_policy
 from house import board, config, ha
 from house.privacy_gateway import ollama_generate
 
-CORNERS_PROMPT = """This photo shows a wall calendar for one month: a table with 7 columns, one for each day of
-the week, and 5 or 6 rows of boxes, one box for each day. Find the table of day boxes only, without the row
-with the names of the weekdays above it, and without a column for notes beside it.
-
-Reply with ONLY its four corners in JSON. x is 0 at the left edge of the photo and 1000 at the right edge.
-y is 0 at the top edge and 1000 at the bottom edge:
-{"upper_left": [x, y], "upper_right": [x, y], "lower_right": [x, y], "lower_left": [x, y]}"""
-
 DAY_PROMPT = """This picture shows one box of a wall calendar: one day, with its number in a corner. People
 write in it by hand. Write down everything that is handwritten in it, exactly as it is written. Words that go
 on in the next line are one entry. A time range next to the number is an entry by itself. Leave out a big cross
@@ -178,8 +170,11 @@ def first_day(boxes: list[Box], today: date) -> date:
     return fits[0][1]
 
 
-def interpret(boxes: list[Box], today: date, rules: Rules) -> tuple[date, list[Entry], list[str]]:
+def interpret(boxes: list[Box], today: date, rules: Rules, checked: list[dict[str, Any]] = ()) -> tuple[date, list[Entry], list[str]]:     # type: ignore[assignment]
+    """`checked`: what a person said yes to earlier. The same words on the same day mean the same again, so nothing is asked twice."""
     start, entries, questions = first_day(boxes, today), [], []
+    known = {_key(r): Entry(date.fromisoformat(r["day"]), r["title"], r["written"],
+                            *(time.fromisoformat(r[k]) if r.get(k) else None for k in ("from", "to"))) for r in checked}
     for i, box in enumerate(boxes):
         day = start + timedelta(days=i)
         if not box.number and not box.lines:
@@ -187,7 +182,9 @@ def interpret(boxes: list[Box], today: date, rules: Rules) -> tuple[date, list[E
         if box.on_the_line and i + board.COLUMNS < len(boxes):
             below = day + timedelta(days=board.COLUMNS)
             for line in box.lines:
-                if _plain(line) not in rules.means or rules.means[_plain(line)]:
+                if old := next((known[k] for d in (day, below) if (k := (d.isoformat(), _plain(line))) in known), None):
+                    entries.append(old)
+                elif _plain(line) not in rules.means or rules.means[_plain(line)]:
                     questions.append(f"\"{line}\" stands on the line between {day:%B} {day.day} and {below:%B} {below.day}. Which day is it?")
             continue
         if box.boxed:
@@ -195,7 +192,7 @@ def interpret(boxes: list[Box], today: date, rules: Rules) -> tuple[date, list[E
                 entries.append(Entry(day, rules.boxed, "a box around the number"))
             else:
                 questions.append(f"{day:%A, %B} {day.day}: what does the box around the number mean?")
-        found = [understand(day, line, rules) for line in box.lines]
+        found = [known.get((day.isoformat(), _plain(line))) or understand(day, line, rules) for line in box.lines]
         entries += [f for f in found if isinstance(f, Entry)]
         questions += [f for f in found if isinstance(f, str) and f]
     return start, entries, questions
@@ -222,13 +219,6 @@ def _ask(prompt: str, picture: bytes, use: Callable[[dict[str, Any]], Any]) -> A
     raise AssertionError
 
 
-def _corners(answer: dict[str, Any]) -> list[board.Point]:
-    corners = [tuple(float(n) / 1000 for n in answer[k]) for k in ("upper_left", "upper_right", "lower_right", "lower_left")]
-    if any(len(c) != 2 or not all(-0.1 <= n <= 1.1 for n in c) for c in corners):
-        raise ValueError("not in the photo")
-    return corners      # type: ignore[return-value]
-
-
 def _day(answer: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     lines = answer["entries"]
     if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
@@ -243,8 +233,7 @@ SHARP = 1500        # pixels from the first day of a week to the last
 def look(photo: Path, show: Callable[[str], None] = print) -> tuple[list[Box], bool]:
     """All days of the board, and whether the photo is sharp enough to trust it with the thin things."""
     grey = board.open_grey(photo)
-    guess = _ask(CORNERS_PROMPT, board.small(photo), _corners)
-    view, rows = board.find(grey, guess)
+    view, rows = board.find(grey)
     (left, _), (right, _) = board.see(view, 0, 0), board.see(view, 1, 0)
     sharp = abs(right - left) / grey.width * board.width_of(photo) >= SHARP
     ink = board.colors(photo, view, grey, rows)
@@ -269,10 +258,10 @@ def on_the_calendar(first: date, last: date) -> list[tuple[str, str, str | None]
     then nothing is added, rather than twice."""
     tz = _tz()
     known = {s.get("entity_id") for s in ha.get_states()}
-    if config.CALENDAR_ENTITY not in known:
+    if config.WALL_CALENDAR_ENTITY not in known:
         raise RuntimeError("Home Assistant does not have the family calendar")
     out = []
-    for ev in ha.get_calendar_events(config.CALENDAR_ENTITY, datetime.combine(first, time(), tz).isoformat(),
+    for ev in ha.get_calendar_events(config.WALL_CALENDAR_ENTITY, datetime.combine(first, time(), tz).isoformat(),
                                      datetime.combine(last + timedelta(days=1), time(), tz).isoformat()):
         start = ev.get("start") or {}
         if at := start.get("dateTime"):
@@ -316,18 +305,32 @@ def read(photo: Path, today: date | None = None) -> dict[str, Any]:
     """Writes the reading for a person to check. Nothing is added here."""
     rules = load_rules()
     boxes, sharp = look(photo)
-    first, entries, questions = interpret(boxes, today or datetime.now(_tz()).date(), rules)
+    before = _load("checked.yaml").get("entries") or []
+    first, entries, questions = interpret(boxes, today or datetime.now(_tz()).date(), rules, before)
     if not sharp:
         questions.append("The photo is small. Is every box around a number in the list? A closer photo shows them better.")
     last = first + timedelta(days=len(boxes) - 1)
     rows = [e.row() for e in entries]
-    change = compare(rows, _load("checked.yaml").get("entries") or [], first, last)
+    change = compare(rows, before, first, last)
     reading = {"first": first.isoformat(), "last": last.isoformat(), "questions": questions, **change, "entries": rows}
     path = _write("reading.yaml", reading)
     print(f"[wall] {first:%B} {first.day} to {last:%B} {last.day}: {len(rows)} entries, {len(change['new'])} new, "
           f"{len(change['gone'])} gone, {len(questions)} questions")
     print(f"[wall] look at {path} and correct it there. Nothing was added yet")
     return reading
+
+
+def _by_hand(row: dict[str, Any]) -> dict[str, Any]:
+    """An entry that a person may have written. YAML takes 14:00 for a number, and a day for a date."""
+    try:
+        out = {**row, "day": date.fromisoformat(str(row["day"])).isoformat(), "title": str(row["title"]), "written": str(row.get("written") or row["title"])}
+        for k in ("from", "to"):
+            if out.get(k) is not None:
+                at = f"{out[k] // 60:02}:{out[k] % 60:02}" if isinstance(out[k], int) else str(out[k])
+                out[k] = f"{time.fromisoformat(at):%H:%M}"
+        return out
+    except (KeyError, ValueError, TypeError, AttributeError) as e:
+        raise Unclear(f"an entry in reading.yaml has the wrong form: {row}. Nothing was added") from e
 
 
 def add() -> tuple[int, int]:
@@ -337,7 +340,7 @@ def add() -> tuple[int, int]:
         raise Unclear("there is no reading to add")
     first, last = date.fromisoformat(reading["first"]), date.fromisoformat(reading["last"])
     # The person may have changed the list, so what is new is worked out again.
-    rows = [{**r, "day": str(r["day"])} for r in reading.get("entries") or []]
+    rows = [_by_hand(r) for r in reading.get("entries") or []]
     before = _load("checked.yaml").get("entries") or []
     there, tz = on_the_calendar(first, last), _tz()
     outside = [r for r in before if not first.isoformat() <= r["day"] <= last.isoformat()]
@@ -355,7 +358,7 @@ def add() -> tuple[int, int]:
             else:
                 when = {"start_date": day.isoformat(), "end_date": (day + timedelta(days=1)).isoformat()}
             ha.call_service("calendar", "create_event", {
-                "entity_id": config.CALENDAR_ENTITY, "summary": r["title"], "description": "From the calendar on the wall", **when})
+                "entity_id": config.WALL_CALENDAR_ENTITY, "summary": r["title"], "description": "From the calendar on the wall", **when})
             added += 1
         done.append(r)
         if not config.SAVE_ONLY:                    # after each one, so that a break in the middle adds nothing twice

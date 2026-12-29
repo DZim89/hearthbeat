@@ -26,7 +26,6 @@ WRITTEN = {
     date(2027, 3, 18): ["12-7"], date(2027, 3, 23): ["7-11"], date(2027, 3, 25): ["S.DENTIST @ 4"], date(2027, 3, 30): ["Q.ORTHO @ 10"],
     date(2027, 4, 1): ["2-10"],
 }
-CORNERS = [(0.131, 0.315), (0.809, 0.293), (0.827, 0.746), (0.154, 0.777)]
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg opens the photo")
 
 
@@ -57,22 +56,18 @@ def _drawn_grid(rows, bend=0.0):
 
 
 @pytest.mark.parametrize("rows", [4, 5, 6])
-@pytest.mark.parametrize("off", [0.0, 0.02, 0.04])
-def test_the_table_is_found_from_a_rough_guess(rows, off):
+def test_the_table_is_found(rows):
     grey, corners = _drawn_grid(rows)
-    guess = [(x / 1000 + s * off, y / 750 - s * off) for (x, y), s in zip(corners, (1, -1, -1, 1), strict=True)]
-    view, found = board.find(grey, guess)
+    view, found = board.find(grey)
     assert found == rows
-    for at, want in zip([(0, 0), (1, 0), (1, 1), (0, 1)], corners, strict=True):
+    for at, want in zip(board.CORNERS, corners, strict=True):
         got = board.see(view, *at)
         assert abs(got[0] - want[0]) < 4 and abs(got[1] - want[1]) < 4
 
 
 def test_without_a_table_there_is_no_reading():
-    grey, corners = _drawn_grid(5)
-    blank = board.Grey(grey.width, grey.height, bytes([200] * len(grey.pixels)))
     with pytest.raises(board.NoTable):
-        board.find(blank, [(x / 1000, y / 750) for x, y in corners])
+        board.find(board.Grey(1000, 750, bytes([200] * 750_000)))
 
 
 @needs_ffmpeg
@@ -94,15 +89,12 @@ def test_only_boxes_that_stand_out_are_drawn_ones():
 
 @pytest.fixture()
 def model(monkeypatch):
-    """Answers in the order in which the pictures come: the whole photo, then every day."""
+    """Answers in the order in which the pictures of the days come."""
     asked = []
 
     def answer(prompt, max_tokens, picture, model, timeout):
         asked.append(picture)
-        if prompt == wall_calendar.CORNERS_PROMPT:
-            return json.dumps(dict(zip(("upper_left", "upper_right", "lower_right", "lower_left"),
-                                       [[x * 1000, y * 1000] for x, y in CORNERS], strict=True)))
-        day = START + timedelta(days=len(asked) - 2)
+        day = START + timedelta(days=len(asked) - 1)
         number = "27" if day == date(2027, 3, 21) else str(day.day)     # one is read wrongly, as it happens
         return "```json\n" + json.dumps({"number": number, "entries": WRITTEN.get(day, [])}) + "\n```"
     monkeypatch.setattr(wall_calendar, "ollama_generate", answer)
@@ -112,7 +104,7 @@ def model(monkeypatch):
 @needs_ffmpeg
 def test_the_made_up_calendar_is_read(rules, model, capsys):
     reading = wall_calendar.read(PHOTO, TODAY)
-    assert (reading["first"], reading["last"]) == ("2027-02-28", "2027-04-03") and len(model) == 36
+    assert (reading["first"], reading["last"]) == ("2027-02-28", "2027-04-03") and len(model) == 35
     assert [(r["day"], r["title"], r.get("from"), r.get("to")) for r in reading["entries"]] == [
         ("2027-02-28", "Casey works", "11:00", "19:00"), ("2027-03-02", "Casey works", "07:00", "11:00"),
         ("2027-03-04", "Casey works", "12:00", "19:00"), ("2027-03-05", "Payday", None, None), ("2027-03-09", "Casey works", "07:00", "11:00"),
@@ -131,7 +123,7 @@ def test_every_day_is_cut_out_and_no_picture_stays(rules, model, monkeypatch, tm
     monkeypatch.setattr(board.tempfile, "tempdir", str(tmp_path / "t"))
     (tmp_path / "t").mkdir()
     wall_calendar.read(PHOTO, TODAY)
-    assert all(p.startswith(b"\x89PNG") for p in model[1:]) and len(set(model)) == 36
+    assert all(p.startswith(b"\x89PNG") for p in model) and len(set(model)) == 35
     assert list((tmp_path / "t").iterdir()) == []
     assert [p.name for p in (tmp_path / "wall").iterdir()] == ["reading.yaml"]
 
@@ -316,6 +308,30 @@ def test_a_correction_by_hand_counts(home):
     path.write_text(path.read_text(encoding="utf-8").replace("Book fair", "Book fair at school").replace("'2027-03-10'", "2027-03-11"), encoding="utf-8")
     assert wall_calendar.add() == (1, 0)
     assert home[0][0]["summary"] == "Book fair at school" and home[0][0]["start"]["dateTime"].startswith("2027-03-11T09:00")
+
+
+def test_an_answer_written_by_hand_stays(home, rules):
+    """The entry on the line gets its day from a person. The next photo of the same board does not ask again."""
+    boxes = [Box(str((START + timedelta(days=i)).day), ("R.ORTHO @ 2",) if i == 17 else (), on_the_line=i == 17) for i in range(35)]
+    assert "Which day is it?" in interpret(boxes, TODAY, rules)[2][0]
+    _reading(FAIR)
+    path = config.WALL_DIR / "reading.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("\nentries:\n", "\nentries:\n- {day: 2027-03-24, title: 'Riley: ortho', written: R.ORTHO @ 2, from: 14:00, to: 15:00}\n"), encoding="utf-8")
+    assert wall_calendar.add() == (2, 0)
+    assert home[0][0]["start"]["dateTime"] == "2027-03-24T14:00:00-07:00"
+    checked = wall_calendar._load("checked.yaml")["entries"]
+    _, entries, questions = interpret(boxes, TODAY, rules, checked)
+    assert questions == [] and [e.row() for e in entries] == [r for r in checked if r["title"] == "Riley: ortho"]
+
+
+@pytest.mark.parametrize("entry", ["{title: x}", "{day: soon, title: x}", "{day: 2027-03-24, title: x, from: noon}", "just words"])
+def test_a_slip_by_hand_is_said_before_anything_is_added(home, entry):
+    _reading(FAIR)
+    path = config.WALL_DIR / "reading.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("\nentries:\n", f"\nentries:\n- {entry}\n"), encoding="utf-8")
+    with pytest.raises(Unclear, match="wrong form"):
+        wall_calendar.add()
+    assert home[0] == []
 
 
 def test_a_break_in_the_middle_adds_nothing_twice(home, monkeypatch):

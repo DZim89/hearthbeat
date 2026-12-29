@@ -199,6 +199,9 @@ python -m house.run_all                   # mirror + email ingest + action polle
 To read several mail accounts and calendars, for family matters only, see
 [docs/FAMILY_SOURCES.md](docs/FAMILY_SOURCES.md).
 
+To add what stands on the calendar on your wall, from a photo, see
+[docs/WALL_CALENDAR.md](docs/WALL_CALENDAR.md).
+
 Home Assistant needs two 30-second additive pieces: a **Local Calendar**
 (`calendar.hearthbeat_family`) and the approval bridge in
 [docs/ha_automation.yaml](docs/ha_automation.yaml). Both are trivially
