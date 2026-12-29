@@ -483,6 +483,19 @@ def test_a_mail_forwarded_as_a_file_comes_once_too(post, model):
     assert (outcome["home"], outcome["old"]) == ("1 kept", "1 twice")
 
 
+def test_two_forwarded_mails_with_the_same_words_are_two(post, model):
+    for label, day in (("home", "3 Mar"), ("old", "10 Mar")):
+        m, inner = EmailMessage(), EmailMessage()
+        m["From"], m["Subject"] = "coach@league.example", "Fwd: practice"
+        m.set_content("See attached")
+        inner["Subject"], inner["Date"] = "Practice", f"Wed, {day} 2027 10:00:00 -0800"
+        inner.set_content("Moved to tomorrow")
+        m.add_attachment(inner)
+        post.add(label, m.as_bytes())
+    outcome = mailboxes.read_all(NOW)
+    assert (outcome["home"], outcome["old"]) == ("1 kept", "1 kept")
+
+
 def test_a_very_long_word_takes_no_time():
     start = time.perf_counter()
     mailboxes._same_as("a@b.example", "x", "a" * 200_000, "")
@@ -498,6 +511,34 @@ def test_an_old_mail_that_failed_once_is_tried_again(post, model, monkeypatch, t
     assert mailboxes.read_all(NOW)["home"] == "1 unsure"
     monkeypatch.setattr(family, "qwen_chat", good)
     assert mailboxes.read_all(NOW + timedelta(hours=1))["home"] == "1 kept"
+
+
+def test_a_mail_that_another_inbox_could_sort_is_no_longer_held(post, model, monkeypatch, tmp_path):
+    good = family.qwen_chat
+    post.add("home", _mail("league@sports.example", "Tryouts", "Saturday"))
+    post.add("home", _mail("league@sports.example", "Tournament", "Sunday"))
+    monkeypatch.setattr(family, "qwen_chat", lambda *a, **kw: "no idea")
+    for _ in range(mailboxes.MAX_TRIES):
+        mailboxes.read_all(NOW)
+    assert mail_guard.held_notice()[0].startswith("2 school emails")
+    monkeypatch.setattr(family, "qwen_chat", good)
+    post.add("old", _mail("league@sports.example", "Tryouts", "Saturday"))
+    assert mailboxes.read_all(NOW)["old"] == "1 kept"
+    assert mail_guard.held_notice()[0].startswith("1 school email was")
+
+
+def test_a_broken_line_in_a_forwarded_mail_does_not_stop_it(post, model):
+    m = EmailMessage()
+    m["From"], m["Subject"] = "coach@league.example", "Fwd: practice"
+    m.set_content("See attached")
+    inner = EmailMessage()
+    inner.set_content("At 5")
+    m.add_attachment(inner)
+    raw = m.as_bytes()
+    head = raw.index(b"message/rfc822")
+    at = raw.index(b"\n\n", head) + 2
+    post.add("home", raw[:at] + b'From: "\n' + raw[at:])
+    assert mailboxes.read_all(NOW)["home"] == "1 kept"
 
 
 def test_the_cloud_learns_when_a_mail_arrived(post, model, monkeypatch, tmp_path):
@@ -765,6 +806,29 @@ def test_every_calendar_counts_once(calendars, monkeypatch):
     monkeypatch.setattr(privacy_gateway, "deep_scrub", fail)
     monkeypatch.setattr(family, "why_kept", unsure)
     assert snapshot_mirror.build_snapshot()["calendars_unread"] == 2
+
+
+def test_nothing_invisible_in_a_title_hides_a_name(calendars):
+    there, _ = calendars
+    there["calendar.hartwell_family"] = [_event("Ri\u200bley dentist"), _event("Potluck\u200b ")]
+    snap = snapshot_mirror.build_snapshot()
+    titles = [e["summary"] for e in snap["calendar"]]
+    assert snapshot_mirror._UNSAFE in titles and "Potluck" in titles and "Ri" not in json.dumps(snap["calendar"], ensure_ascii=False).replace("Riley", "")
+
+
+def test_the_calendar_that_has_more_of_the_same_counts(calendars):
+    there, _ = calendars
+    there[config.CALENDAR_ENTITY] = [_event("Dentist")]
+    there["calendar.hartwell_family"] = [_event("dentist", description="Bring braces"), _event("Dentist", description="Bring the card")]
+    assert [e["description"] for e in snapshot_mirror.build_snapshot()["calendar"] if e["summary"].lower() == "dentist"] == ["Bring braces", "Bring the card"]
+
+
+def test_what_only_the_main_calendar_says_is_not_lost(calendars):
+    there, _ = calendars
+    there[config.CALENDAR_ENTITY] = [_event("Dentist", description="Bring the card")]
+    there["calendar.hartwell_family"] = [_event("dentist"), _event("Dentist")]
+    rows = [e["description"] for e in snapshot_mirror.build_snapshot()["calendar"] if e["summary"].lower() == "dentist"]
+    assert rows == ["Bring the card", "Bring the card"]
 
 
 def test_two_alike_in_one_calendar_are_two(calendars):

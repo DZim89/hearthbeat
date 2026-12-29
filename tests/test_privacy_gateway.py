@@ -200,6 +200,7 @@ def test_the_prompt_goes_to_the_address_that_was_checked(names, monkeypatch):
     pg.qwen_chat("x")
     pg.ollama_generate("x")
     assert sent == [("http://192.168.1.20:8000/v1/chat/completions", {"Host": "box.lan:8000"}),
+                    ("http://172.18.0.3:11434/api/show", {"Host": "ollama:11434"}),
                     ("http://172.18.0.3:11434/api/generate", {"Host": "ollama:11434"})]
     assert names == ["box.lan", "ollama"]
 

@@ -24,6 +24,7 @@ which tier did each pass — the demo stays honest.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -123,12 +124,12 @@ class NotReachable(RuntimeError):
     """The local model's machine was not found, or is not in this house. Nothing was asked."""
 
 
-def _at_home(url: str) -> dict[str, Any]:
+def _at_home(url: str, always: bool = False) -> dict[str, Any]:
     """Where to send a prompt. Raises for an address outside the house, and then nothing is sent or uploaded.
     A name is looked up once and the prompt goes to that very address, so the answer cannot change in between."""
     import httpx
 
-    if config.MODEL_MAY_BE_OUTSIDE:
+    if config.MODEL_MAY_BE_OUTSIDE and not always:
         return {"url": url}
     there = httpx.URL(url)
     try:
@@ -144,23 +145,49 @@ def _at_home(url: str) -> dict[str, Any]:
     return {"url": str(there.copy_with(host=address)), "headers": {"Host": there.netloc.decode()}}
 
 
-def ollama_generate(prompt: str, max_tokens: int = 512) -> str:
+_runs_here: set[tuple[str, str]] = set()        # (server, model) that were looked up
+
+
+def _not_in_the_cloud(model: str, there: dict[str, Any] | None = None) -> None:
+    """Ollama passes some models on to its own cloud, also when the server is in this house. Those are not asked.
+    `there` is the address that the prompt goes to. Without it only the name is looked at."""
     import httpx
 
+    if re.search(r"[:-]cloud$", model.strip().lower()):
+        raise NotReachable(f"the model {model} runs in a cloud and not in this house")
+    if there is None or (config.OLLAMA_BASE, model) in _runs_here:
+        return
+    r = httpx.post(**{**there, "url": there["url"].removesuffix("generate") + "show"}, json={"model": model},
+                   timeout=config.GATEWAY_TIMEOUT_S, trust_env=False)
+    r.raise_for_status()
+    if r.json().get("remote_host"):         # set for a cloud model, whatever name it was given here
+        raise NotReachable(f"the model {model} runs in a cloud and not in this house")
+    _runs_here.add((config.OLLAMA_BASE, model))
+
+
+def ollama_generate(prompt: str, max_tokens: int = 512, picture: bytes | None = None, model: str = "",
+                    timeout: float = 0) -> str:
+    import httpx
+
+    there = _at_home(f"{config.OLLAMA_BASE}/api/generate", always=picture is not None)      # a photo of the home never leaves it
+    if picture is not None or not config.MODEL_MAY_BE_OUTSIDE:
+        _not_in_the_cloud(model or config.GEMMA_MODEL, there)
     r = httpx.post(
-        **_at_home(f"{config.OLLAMA_BASE}/api/generate"),
+        **there,
         json={
-            "model": config.GEMMA_MODEL,
+            "model": model or config.GEMMA_MODEL,
+            # A picture model that thinks first would use up max_tokens before it answers.
+            **({"images": [base64.b64encode(picture).decode()], "think": False} if picture else {}),
             "prompt": prompt,
             "stream": False,
             # Stay resident between the 15-min mirror cycles — a cold reload
             # under GPU contention can blow the timeout (observed live).
-            "keep_alive": "2h",
+            "keep_alive": "5m" if model else "2h",
             "options": {
                 "num_predict": max_tokens, "temperature": 0, "num_ctx": config.GEMMA_NUM_CTX,
             },
         },
-        timeout=config.GATEWAY_TIMEOUT_S,
+        timeout=timeout or config.GATEWAY_TIMEOUT_S,
         trust_env=False,                # a proxy could be outside
     )
     r.raise_for_status()
@@ -275,6 +302,8 @@ def make_pii_detector_agent():
             value and name.lower() in ("http_proxy", "https_proxy", "all_proxy") for name, value in os.environ.items()):
         raise RuntimeError("a proxy is set, and this way of asking the local model would go through it")
     if config.PRIVACY_TIER == "gemma":
+        if not config.MODEL_MAY_BE_OUTSIDE:
+            _not_in_the_cloud(config.GEMMA_MODEL)
         model = LiteLlm(model=f"ollama_chat/{config.GEMMA_MODEL}", api_base=base)
     else:
         model = LiteLlm(model=f"openai/{config.QWEN_MODEL}", api_base=base, api_key="local")

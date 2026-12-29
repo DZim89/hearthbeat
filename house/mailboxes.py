@@ -213,8 +213,11 @@ def _whose(box: Mailbox, answer: dict[str, Any]) -> str:
     """The address that was really signed in."""
     if box.kind == "google":
         return str(_get(box, answer["access_token"], "profile").json()["emailAddress"]).lower()
-    body = str(answer["id_token"]).split(".")[1]        # straight from the provider over TLS, so not checked again
-    claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    try:
+        body = str(answer["id_token"]).split(".")[1]        # straight from the provider over TLS, so not checked again
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    except (KeyError, IndexError, ValueError):
+        return ""                                           # then it is not the right account
     return str(claims.get("email") or claims.get("preferred_username") or "").lower()
 
 
@@ -311,7 +314,7 @@ def _microsoft(box: Mailbox, access: str, since: datetime) -> Iterator[Raw]:
         return (_get(box, access, f"messages/{quote(mail_id, safe='')}/$value").content,
                 datetime.fromisoformat(at.replace("Z", "+00:00")))
 
-    url, params = "messages", {"$filter": f"receivedDateTime ge {since:%Y-%m-%dT%H:%M:%SZ}",
+    url, params = "messages", {"$filter": f"receivedDateTime ge {since.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}",
                                "$select": "id,parentFolderId,isDraft,receivedDateTime", "$top": "100"}
     for _ in range(MAX_PAGES):
         got = _get(box, access, url, **params).json()
@@ -372,7 +375,8 @@ def _same_as(sender: str, subject: str, body: str, files: str) -> str:
 def _content(part: Any) -> str:
     """Of an attachment. A mail that was forwarded as a file holds further parts, and no text of its own."""
     inside = part.get_payload()
-    return "".join(map(_content, inside)) if isinstance(inside, list) else str(inside)
+    who = "".join(f"{k}: {v}\n" for k, v in part.raw_items() if k.lower() in ("from", "date", "subject"))      # as written, also a broken one
+    return who + ("".join(map(_content, inside)) if isinstance(inside, list) else str(inside))
 
 
 def _readable(raw: bytes) -> tuple[str, str, str, str]:
@@ -391,6 +395,16 @@ def _hand_over(raw: bytes, name: str, folder: Path) -> None:
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
         f.write(raw)
     os.replace(tmp, folder / f"{name}.eml")
+
+
+def _no_longer_held(same: str) -> None:
+    """Another inbox could sort this mail, so nobody has to read the copy that was set aside."""
+    for path in (config.WATCH_DIR / "failed").glob("mail-*.eml"):
+        try:
+            if _same_as(*_readable(path.read_bytes())) == same:
+                mail_guard.mark_told([path])
+        except Exception as e:  # noqa: BLE001      then a person is told about it, as before
+            print(f"[mail] a mail that was set aside could not be compared: {type(e).__name__}")
 
 
 def _since(box: Mailbox, state: dict[str, Any], now: datetime) -> datetime:
@@ -456,7 +470,9 @@ def _read_one(box: Mailbox, rules: family.Rules, state: dict[str, Any], now: dat
             counts["kept" if kept else "left out"] += 1
         if kept:        # what one inbox left out can still be kept by another, which may be less strict
             _hand_over(raw, name, folder)
-            state["same"].setdefault(same, []).append(arrived.timestamp())
+            if folder == config.WATCH_DIR:      # one that could not be sorted may still be, in another inbox
+                state["same"].setdefault(same, []).append(arrived.timestamp())
+                _no_longer_held(same)
         settled(key)
     if not open_mail:
         state["done"][box.label] = now.timestamp()

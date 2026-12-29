@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -108,12 +109,17 @@ def _without_doubles(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return str(datetime.fromisoformat(at["dateTime"]).astimezone(timezone.utc))
         except (KeyError, ValueError, TypeError):
             return str(at)
-    kept, first = [], {}
-    for ev in found:
-        key = " ".join(str(ev.get("summary", "")).lower().split()), when(ev, "start"), when(ev, "end")
-        if first.setdefault(key, ev.get(_FURTHER)) == ev.get(_FURTHER):
-            kept.append(ev)
-    return kept
+    keys = [(" ".join(str(ev.get("summary", "")).lower().split()), when(ev, "start"), when(ev, "end")) for ev in found]
+    many = Counter((key, ev.get(_FURTHER)) for key, ev in zip(keys, found, strict=True))
+    take: dict[Any, Any] = {}           # from which calendar: the one that has it most often, and of those the first
+    for key, source in many:
+        if key not in take or many[key, source] > many[key, take[key]]:
+            take[key] = source
+    notes: dict[Any, Any] = {}          # what only the copy in another calendar says
+    for key, ev in zip(keys, found, strict=True):
+        notes[key] = notes.get(key) or ev.get("description")
+    return [{**ev, "description": ev.get("description") or notes[key]}
+            for key, ev in zip(keys, found, strict=True) if take[key] == ev.get(_FURTHER)]
 
 
 def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
@@ -179,17 +185,21 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
         config.CALENDAR_ENTITY, now.isoformat(), (now + timedelta(hours=48)).isoformat())
     more, unread = _more_events(now, private, {str(s.get("entity_id", "")) for s in states}, tmap)
 
+
+    def _seen(text: str) -> str | None:
+        """As people see it. None if something invisible stands between two letters: that could hide a name."""
+        seen = untrusted.canonicalize(text)[0]
+        return seen if seen == untrusted.canonicalize(text, gap=" ")[0] else None
+
     def _title(ev: dict[str, Any]) -> str:
         """Anybody can send an invitation, and it can stand in the calendar unasked."""
-        title = str(ev.get("summary") or "")
-        return _UNSAFE if untrusted.scan(title) or untrusted.has_link(title) else _free_text(title)
+        title = _seen(str(ev.get("summary") or ""))
+        return _UNSAFE if title is None or untrusted.scan(title) or untrusted.has_link(title) else _free_text(title)
 
     def _notes(ev: dict[str, Any]) -> str:
         written = str(ev.get("description") or "")
-        seen = untrusted.canonicalize(written)[0]
-        if seen != untrusted.canonicalize(written, gap=" ")[0]:
-            return ""                   # something invisible between two letters could hide a name
-        notes = untrusted.strip_links(seen)
+        seen = _seen(written)
+        notes = untrusted.strip_links(seen or "")
         return "" if untrusted.scan(written) or untrusted.has_link(notes) else _start_of(notes)
 
     calendar = []
