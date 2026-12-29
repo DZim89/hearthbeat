@@ -12,7 +12,7 @@ from house import config, scrub
 
 
 def main() -> None:
-    tmap = scrub.load_map(config.TOKEN_MAP_PATH)
+    tmap = scrub.load_map_for_upload(config.TOKEN_MAP_PATH)
     hashes = scrub.salted_alias_hashes(tmap)
     print(f"EGRESS_SALT={tmap.salt}")
     print(f"EGRESS_ALIAS_HASHES={','.join(hashes)}")

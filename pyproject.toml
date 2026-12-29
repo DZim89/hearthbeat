@@ -16,6 +16,7 @@ dependencies = [
     "httpx>=0.27",
     "pyyaml>=6",
     "python-dotenv>=1",
+    "tzdata>=2026.1; sys_platform == 'win32'",   # Windows has no time zones of its own
 ]
 requires-python = ">=3.11,<3.14"
 

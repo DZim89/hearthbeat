@@ -46,6 +46,9 @@ class Dispatcher(BaseAgent):
         plan = _as_dict(state.get("day_plan"))
         raw_actions = plan.get("actions")
         actions = [a for a in raw_actions if isinstance(a, dict)] if isinstance(raw_actions, list) else []
+        # Only the critic can notice a fact tagged with the wrong person, so facts
+        # it did not pass never leave. The lead's own briefing still does.
+        items = plan.get("items") if state.get("policy_approved") is True else None
         now = datetime.now(policy.tz)
         active = ledger.active_for(run_id)
 
@@ -109,6 +112,9 @@ class Dispatcher(BaseAgent):
                 "created_at": firestore.SERVER_TIMESTAMP,
                 "attempts": 0,
             }
+            if action["action_type"] == "send_briefing" and items:
+                # Once, on the first briefing. house/briefings.py picks who sees which.
+                doc["items"], items = items[:60], []
             created_action = False
             try:
                 db().collection(ACTIONS).document(aid).create(doc)

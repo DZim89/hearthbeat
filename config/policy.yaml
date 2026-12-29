@@ -15,6 +15,10 @@ daily_budget_cents: 50        # observed-spend threshold: past this the policy
                               # layer denies further action plans (NOT a billing cap)
 max_actions_per_run: 6
 
+# No action may carry a web link in its title, message or reason. Hearthbeat
+# strips links from school mail; people open the original email for those.
+forbid_links: true
+
 actions:
   media_pause:
     ha_domain: media_player
@@ -45,3 +49,29 @@ actions:
     allowed_entities: ["[[P_DAD]]"]
     quiet_ok: true            # lands silently on the lead's phone
     required_args: [message]
+
+# Messages the lead may let the house send without asking, after approving enough
+# of them in a row on their phone, one counted a day (docs/EARNED_TRUST.md). Enforced only inside the
+# house, by house/trust.py. Remove a line here and it is asked about again.
+earned_trust:
+  approvals_in_a_row: 5
+  lasts_days: 90
+  # Nobody yet. A message for Grandma only reaches the lead's phone, as a draft to
+  # forward, so "sent without asking" would not be true. Once messages can reach her:
+  #   - { action_type: notify_family_member, entity: "[[P_GRANDMA]]" }
+  may_earn: []
+
+# Who may see what in their own briefing (docs/BRIEFINGS.md). Enforced only inside
+# the house, by house/briefings.py. A topic not listed for a role is never shown.
+member_briefings:
+  roles:
+    adult:
+      sees: everything
+    teen:
+      topics: [school, activity, appointment, chore, family_event]
+      may_mention: ["[[S_SCHOOL]]", "[[P_GRANDMA]]"]
+      max_items: 8
+    child:
+      topics: [school, activity, appointment, chore, family_event]
+      may_mention: ["[[S_SCHOOL]]", "[[P_GRANDMA]]"]
+      max_items: 5

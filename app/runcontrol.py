@@ -27,11 +27,12 @@ from app.agent import STAGE_AGENTS, STAGE_ORDER, build_pipeline
 from app.ledger import LedgerPlugin
 from app.policy import load_policy
 from app.stores import RUNS, db
+from app.tools import earlier_to_dos, looking_ahead
 
 HEARTBEAT_STALE_SECONDS = int(os.environ.get("HEARTBEAT_STALE_SECONDS", "600"))
 
 STAGE_STATE_KEYS = {
-    "gathered": ["home_state", "calendar", "school_mail", "energy"],
+    "gathered": ["home_state", "calendar", "school_mail", "energy", "to_do", "ahead"],
     "planned": ["day_plan"],
     "reviewed": ["day_plan", "critique", "plan_hash", "policy_findings", "policy_approved"],
     "dispatched": ["dispatched"],
@@ -42,6 +43,16 @@ _AGENT_TO_STAGE = {v: k for k, v in STAGE_AGENTS.items()}
 def today_run_id() -> str:
     tz = load_policy(os.environ.get("POLICY_FILE", "config/policy.yaml")).tz
     return datetime.now(tz).strftime("%Y-%m-%d")
+
+
+def run_date(run_id: str) -> str:
+    """"Thursday 2026-12-24". From the run's own id, so a run resumed after
+    midnight still plans the day it was started for."""
+    try:
+        day = datetime.strptime(run_id[:10], "%Y-%m-%d")
+    except ValueError:
+        day = datetime.strptime(today_run_id(), "%Y-%m-%d")
+    return day.strftime("%A %Y-%m-%d")
 
 
 def _run_ref(run_id: str):
@@ -200,6 +211,9 @@ async def execute_run(
         sessions = InMemorySessionService()
         seed: dict[str, Any] = {
             "run_id": run_id,
+            "run_date": run_date(run_id),  # later agents do not see the run message
+            "to_do": earlier_to_dos(),
+            "ahead": looking_ahead(run_date(run_id).split()[-1]),
             "trigger_source": trigger_source,
             "red_team": red_team,
         }

@@ -25,18 +25,39 @@ which tier did each pass — the demo stays honest.
 from __future__ import annotations
 
 import json
+import os
 import re
+import socket
 from dataclasses import dataclass
+from typing import Any
 
 from house import config, scrub
 
-DETECT_PROMPT = """You are a privacy scanner. List every span of PERSONAL
-INFORMATION in the text below: person names, phone numbers, email addresses,
-street addresses, school names, ID numbers. Ignore [[TOKENS]] — already handled.
+DETECT_PROMPT = """List every personal detail in the school email text below. Go through the text
+line by line and look for each kind:
+- name: every person or family, also a last name or first name alone, with the
+  title if there is one: teachers, coaches, nurses, officers, parents, children
+- school: the name of a school
+- phone, email, street address, ID number
+
+Copy each one exactly as it is written. Leave out [[TOKENS]], dates, times,
+prices, room numbers, clubs, events and book titles.
 
 Reply with ONLY a JSON array, no prose, e.g.:
-[{"text": "Jane Doe", "kind": "name"}, {"text": "555-0100", "kind": "phone"}]
+[{"text": "Coach Doe", "kind": "name"}, {"text": "555-0100", "kind": "phone"}]
 Reply [] if there is nothing.
+
+TEXT:
+The concert is May 3 at 6 PM. Ask Ms. Moreau or Jane Doe in Room 4.
+ANSWER:
+[{"text": "Ms. Moreau", "kind": "name"}, {"text": "Jane Doe", "kind": "name"}]
+
+TEXT:
+Thanks! Coach Pete
+ANSWER:
+[{"text": "Coach Pete", "kind": "name"}]
+
+Now the real one.
 
 TEXT:
 """
@@ -98,41 +119,84 @@ def _parse_spans(raw: str) -> list[str]:
     return out
 
 
-def _detect_via_ollama(text: str) -> list[str]:
+def _at_home(url: str) -> dict[str, Any]:
+    """Where to send a prompt. Raises for an address outside the house, and then nothing is sent or uploaded.
+    A name is looked up once and the prompt goes to that very address, so the answer cannot change in between."""
+    import httpx
+
+    if config.MODEL_MAY_BE_OUTSIDE:
+        return {"url": url}
+    there = httpx.URL(url)
+    try:
+        found = {a[4][0] for a in socket.getaddrinfo(there.host, there.port, type=socket.SOCK_STREAM)} if there.host else set()
+    except (OSError, UnicodeError) as e:
+        raise RuntimeError("the name of the local model's machine could not be looked up") from e
+    if not found or not all(config.is_at_home(address) for address in found):
+        raise RuntimeError("the address of the local model is not in this house (OLLAMA_BASE, QWEN_BASE)")
+    if there.scheme == "https" and not config.is_at_home(there.host):
+        # Its certificate is for the name, so the name would have to be looked up a second time.
+        raise RuntimeError("with https, the local model needs a number as its address, not a name (OLLAMA_BASE, QWEN_BASE)")
+    address = min(found, key=lambda a: (":" in a, a))       # IPv4 first: many local models listen only there
+    return {"url": str(there.copy_with(host=address)), "headers": {"Host": there.netloc.decode()}}
+
+
+def ollama_generate(prompt: str, max_tokens: int = 512) -> str:
     import httpx
 
     r = httpx.post(
-        f"{config.OLLAMA_BASE}/api/generate",
+        **_at_home(f"{config.OLLAMA_BASE}/api/generate"),
         json={
             "model": config.GEMMA_MODEL,
-            "prompt": DETECT_PROMPT + text,
+            "prompt": prompt,
             "stream": False,
             # Stay resident between the 15-min mirror cycles — a cold reload
             # under GPU contention can blow the timeout (observed live).
             "keep_alive": "2h",
-            "options": {"num_predict": 512, "temperature": 0},
+            "options": {
+                "num_predict": max_tokens, "temperature": 0, "num_ctx": config.GEMMA_NUM_CTX,
+            },
         },
         timeout=config.GATEWAY_TIMEOUT_S,
+        trust_env=False,                # a proxy could be outside
     )
     r.raise_for_status()
-    return _parse_spans(r.json().get("response", ""))
+    data = r.json()
+    # Ollama drops the START of a prompt that does not fit, which is where our
+    # instructions are. An answer to half a question is no answer.
+    if int(data.get("prompt_eval_count") or 0) >= config.GEMMA_NUM_CTX - max_tokens:
+        raise RuntimeError("prompt did not fit the local model's context window")
+    if data.get("done_reason") == "length":
+        raise RuntimeError("the local model's answer was cut off")
+    return data.get("response", "")
 
 
-def _detect_via_qwen(text: str) -> list[str]:
+def qwen_chat(prompt: str, max_tokens: int = 512) -> str:
     import httpx
 
     r = httpx.post(
-        f"{config.QWEN_BASE}/chat/completions",
+        **_at_home(f"{config.QWEN_BASE}/chat/completions"),
         json={
             "model": config.QWEN_MODEL,
-            "messages": [{"role": "user", "content": DETECT_PROMPT + text}],
-            "max_tokens": 512,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
             "temperature": 0,
         },
         timeout=config.GATEWAY_TIMEOUT_S,
+        trust_env=False,                # a proxy could be outside
     )
     r.raise_for_status()
-    return _parse_spans(r.json()["choices"][0]["message"]["content"])
+    choice = r.json()["choices"][0]
+    if choice.get("finish_reason") == "length":
+        raise RuntimeError("the local model's answer was cut off")
+    return choice["message"]["content"]
+
+
+def _detect_via_ollama(text: str) -> list[str]:
+    return _parse_spans(ollama_generate(DETECT_PROMPT + text))
+
+
+def _detect_via_qwen(text: str) -> list[str]:
+    return _parse_spans(qwen_chat(DETECT_PROMPT + text))
 
 
 def _detect_fixture(_text: str) -> list[str]:
@@ -174,14 +238,25 @@ def detect_pii(text: str) -> tuple[list[str], str]:
     return _detect_via_qwen(text), "qwen"
 
 
+def deep_scrub_parts(*texts: str) -> list[ScrubResult]:
+    """Scrubs the parts of one mail together: what the model finds in one part is
+    taken out of all. It often misses a name that stands alone in a subject."""
+    # With saving on nothing is uploaded, and house.look says what is wrong with the list.
+    tmap = (scrub.load_map if config.SAVE_ONLY else scrub.load_map_for_upload)(config.TOKEN_MAP_PATH)
+    mapped = [scrub.apply_map(text, tmap) for text in texts]     # deterministic PRE
+    detected = [detect_pii(text) for text, _ in mapped]           # local model, in-house
+    everything = list(dict.fromkeys(s for spans, _ in detected for s in spans))
+    out = []
+    for (text, before), (spans, tier) in zip(mapped, detected):
+        text = scrub.redact_spans(text, everything, tmap.tokens())
+        text, after = scrub.apply_map(text, tmap)                 # deterministic POST
+        scrub.assert_clean(text, tmap)                            # hard guarantee
+        out.append(ScrubResult(text, map_hits=before + after, model_spans=len(spans), tier=tier))
+    return out
+
+
 def deep_scrub(text: str) -> ScrubResult:
-    tmap = scrub.load_map(config.TOKEN_MAP_PATH)
-    t1, hits1 = scrub.apply_map(text, tmap)          # deterministic PRE
-    spans, tier = detect_pii(t1)                      # local model, in-house
-    t2 = scrub.redact_spans(t1, spans)                # model catches
-    t3, hits2 = scrub.apply_map(t2, tmap)             # deterministic POST
-    scrub.assert_clean(t3, tmap)                      # hard guarantee
-    return ScrubResult(text=t3, map_hits=hits1 + hits2, model_spans=len(spans), tier=tier)
+    return deep_scrub_parts(text)[0]
 
 
 def make_pii_detector_agent():
@@ -191,10 +266,14 @@ def make_pii_detector_agent():
     from google.adk.agents import Agent
     from google.adk.models.lite_llm import LiteLlm
 
+    base = _at_home(config.OLLAMA_BASE if config.PRIVACY_TIER == "gemma" else config.QWEN_BASE)["url"]
+    if not config.MODEL_MAY_BE_OUTSIDE and any(
+            value and name.lower() in ("http_proxy", "https_proxy", "all_proxy") for name, value in os.environ.items()):
+        raise RuntimeError("a proxy is set, and this way of asking the local model would go through it")
     if config.PRIVACY_TIER == "gemma":
-        model = LiteLlm(model=f"ollama_chat/{config.GEMMA_MODEL}", api_base=config.OLLAMA_BASE)
+        model = LiteLlm(model=f"ollama_chat/{config.GEMMA_MODEL}", api_base=base)
     else:
-        model = LiteLlm(model=f"openai/{config.QWEN_MODEL}", api_base=config.QWEN_BASE, api_key="local")
+        model = LiteLlm(model=f"openai/{config.QWEN_MODEL}", api_base=base, api_key="local")
     return Agent(name="pii_detector", model=model, instruction=DETECT_PROMPT)
 
 

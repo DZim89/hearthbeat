@@ -1,7 +1,8 @@
 """One-shot HA wiring after the two 30-second UI acts (Local Calendar +
 input_text helper exist). Idempotent; everything additive and reversible.
 
-    python -m house.setup_ha            # verify + install bridge + seed calendar
+    python -m house.setup_ha            # verify + install bridge
+    python -m house.setup_ha --demo     # also two made-up events for tomorrow
     python -m house.setup_ha --verify   # checks only
 """
 
@@ -10,8 +11,6 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timedelta
 
-import httpx
-
 from house import config, ha
 
 AUTOMATION_ID = "hearthbeat_approval_bridge"
@@ -19,6 +18,7 @@ AUTOMATION = {
     "alias": "hearthbeat approval bridge",
     "description": "Copies tapped hearthbeat notification actions into the helper the poller polls.",
     "mode": "queued",
+    "max": 50,
     "triggers": [{"trigger": "event", "event_type": "mobile_app_notification_action"}],
     "conditions": [
         {
@@ -27,6 +27,11 @@ AUTOMATION = {
         }
     ],
     "actions": [
+        # The helper holds one tap. Wait until the poller has taken the last one,
+        # however long it was away, or a second tap would wipe out a "no".
+        {
+            "wait_template": f"{{{{ states('{config.APPROVAL_HELPER}') in ['', 'unknown'] }}}}",
+        },
         {
             "action": "input_text.set_value",
             "target": {"entity_id": config.APPROVAL_HELPER},
@@ -39,8 +44,8 @@ AUTOMATION = {
 def verify() -> bool:
     ok = True
     for eid, label in [
-        (config.CALENDAR_ENTITY, "Local Calendar (Donny UI act #3)"),
-        (config.APPROVAL_HELPER, "approval helper (Donny UI act #4)"),
+        (config.CALENDAR_ENTITY, "Local Calendar (add it by hand in Home Assistant)"),
+        (config.APPROVAL_HELPER, "approval helper (add it by hand in Home Assistant)"),
     ]:
         state = ha.get_state(eid)
         print(f"  {eid}: {'OK — ' + str(state.get('state')) if state else 'MISSING — ' + label}")
@@ -49,14 +54,7 @@ def verify() -> bool:
 
 
 def install_bridge() -> None:
-    r = httpx.post(
-        f"{config.HA_URL}/api/config/automation/config/{AUTOMATION_ID}",
-        headers={"Authorization": f"Bearer {config.HA_TOKEN}"},
-        json=AUTOMATION,
-        timeout=20,
-    )
-    r.raise_for_status()
-    print(f"  approval-bridge automation installed ({r.json()})")
+    print(f"  approval-bridge automation installed ({ha.install_automation(AUTOMATION_ID, AUTOMATION)})")
 
 
 def seed_calendar() -> None:
@@ -94,10 +92,13 @@ def main() -> None:
         sys.exit("prerequisites missing — do the two HA UI acts first")
     if "--verify" in sys.argv:
         return
+    if config.SAVE_ONLY:
+        sys.exit("SAVE_ONLY is on, so nothing was installed")
     print("[setup_ha] installing approval bridge:")
     install_bridge()
-    print("[setup_ha] seeding the disclosed demo collision:")
-    seed_calendar()
+    if "--demo" in sys.argv:            # two made-up events for tomorrow, every time it runs
+        print("[setup_ha] seeding the disclosed demo collision:")
+        seed_calendar()
     print("[setup_ha] done — run `python -m house.run_all` next")
 
 

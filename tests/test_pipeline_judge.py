@@ -42,7 +42,7 @@ async def test_full_pipeline_on_fixtures(tmp_path):
     )
     db().collection(MAIL).document("t1").set(
         {"subject": "field trip", "body": "slip due tomorrow for [[P_KID1]]",
-         "received_at": None, "scrub_meta": {}}
+         "received_at": None, "scrub_meta": {}, "screen": {"version": 1, "tier": "fixture"}}
     )
 
     from app.runcontrol import execute_run
@@ -107,6 +107,8 @@ async def test_retry_after_failure_reuses_checkpoints_no_duplicate_actions():
 async def test_scheduled_then_manual_resume_records_mixed_provenance(monkeypatch):
     """A stale scheduled attempt taken over via manual resume keeps its
     immutable initial provenance and records the resume separately."""
+    from google.cloud import firestore
+
     from app import runcontrol
     from app.stores import db
 

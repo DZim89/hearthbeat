@@ -39,6 +39,8 @@ mode**, not a 90-second startup.
 
 1. The house mirrors a (fixture) home into the Firestore **emulator** and the
    school email is ingested through the double-scrub privacy gateway.
+   A second fixture email carries a planted prompt injection. The
+   [mail boundary](docs/MAIL_BOUNDARY.md) holds it in the house.
 2. The kickoff container fires the pipeline — honestly labeled
    `trigger_source: manual`. `POST /run` authenticates the configured invoker
    principal via OIDC; Scheduler history and timing corroborate cron origin
@@ -107,7 +109,7 @@ request is checked against the configured protected-alias hash set. Three layers
 
 | Layer | Where | What it does |
 |---|---|---|
-| Deterministic token map | house | `Riley → [[P_KID1]]`, applied **before and after** the model pass; `assert_clean` hard-fails on any survivor on the intended runtime path. The real map is gitignored — this repo ships a fixture family. |
+| Deterministic token map | house | `Riley → [[P_KID1]]`, applied **before and after** the model pass; then `assert_clean` stops the upload if a listed name is still there, also inside an id. It can miss a name of two to four letters with other letters stuck to it, like "Samh" in running text, "SAMTV" or `sensor.samhome`. Map such an id by itself with `entity_ids`. The real map is gitignored — this repo ships a fixture family. |
 | **Local Gemma 3** (ollama) | house | Scans for additional PII the family map cannot know — a teacher's name and phone number in a school email. Falls back to a local qwen server (`PRIVACY_TIER=qwen`) and the ledger records which tier did each pass. |
 | Salted-hash egress guard | cloud | `before_model_callback` scans every instrumented outbound Vertex request against salted SHA-256 hashes of the configured protected names — the guard stores and compares salted alias hashes. A match blocks the model call and fails the run. |
 
@@ -133,7 +135,10 @@ We think demo honesty is an architectural property, not an editing choice:
 - `run_id = date` with a Firestore `create()` precondition: re-fired crons
   no-op or resume from stage checkpoints; content-hashed `create()` makes
   action dispatch idempotent under the retry paths we tested (we killed the
-  service mid-run and re-fired it; zero duplicates).
+  service mid-run and re-fired it; zero duplicates). That is about planning.
+  Carrying out has its own record in the house: if it is cut off halfway, it
+  says that a message may have gone out and does not send it again. Only the
+  day's own briefing comes once more, marked as a repeat.
 
 ## The action path (pull, never push)
 
@@ -143,9 +148,14 @@ locally**, re-validates against the same `config/policy.yaml` (the third
 enforcement of the same default-deny whitelist), and executes in Home
 Assistant. Anything targeting a person stops at a `permission_slip` until a
 human taps Approve on an HA companion-app notification; on approval the
-drafted message is released to the configured household notification channel
-(hearthbeat does not message the recipient directly). Human approval also
-lifts quiet-hours for that action, because a tap is consent.
+drafted message comes back to the lead's phone as a draft to forward
+(hearthbeat does not message the recipient directly). The phone shows the whole
+message, and one that does not fit is not offered. Human approval also
+lifts quiet-hours for that action, because a tap is consent. A plan counts for
+its own day: an older approval or action does nothing, except a calendar entry
+that is still ahead. What went out is kept in
+a file in the house (`house/outbox.py`), so a dropped connection neither loses a
+message without a word nor sends it twice, apart from that repeated briefing.
 
 ## Required tech, mapped
 
@@ -182,6 +192,7 @@ bq query --use_legacy_sql=false < infra/bq_views.sql
 
 # house side (WSL/Linux box inside the home):
 python -m house.export_egress_hashes      # -> paste into the Cloud Run env
+python -m house.look                      # first: reads the house, sends nothing (docs/SAVE_ONLY.md)
 python -m house.run_all                   # mirror + email ingest + action poller
 ```
 
@@ -199,9 +210,7 @@ config/     policy.yaml (the action whitelist), prices.yaml; the REAL token map
             lives here on the house machine only — gitignored
 fixtures/   the invented demo family + recorded LLM responses for judge mode
 infra/      idempotent gcloud setup, BQ views, canary, judge kickoff
-tests/      the scrub round-trip and policy table tests (the graded core);
-            GitHub Actions `ci` runs them on every push/PR with no secrets.
-            Emulator pipeline tests skip unless FIRESTORE_EMULATOR_HOST is set.
+tests/      the scrub round-trip and policy table tests (the graded core)
 docs/       architecture, demo runbook, the HA automation
 ```
 
@@ -213,6 +222,13 @@ docs/       architecture, demo runbook, the HA automation
   responses replay from recordings made during real runs (`JUDGE_LLM=live`
   uses your `GEMINI_API_KEY` instead). Gemma's findings for the fixture email
   are the recorded spans from the real house run.
+- **The judge-mode mail verdict is hand-written.** The local model screen has no
+  recording yet, so `fixtures/mail_screen.fixture.json` marks the one ordinary
+  fixture email as clean. Any other email is held. The fixed rules run for real.
+- The per-person facts (`items`) in the recorded planner and reviser answers were
+  written by hand after the contest, and the recorded critic answer's plan hash was
+  updated to match. No live model has produced them yet. The code that decides
+  [who sees which fact](docs/BRIEFINGS.md) runs for real.
 - **The calendar conflict in the demo video was seeded** (soccer practice vs.
   dinner at Grandma's) so the story is legible on camera. The detection,
   planning, refusal, approval, and calendar write are all real and live.

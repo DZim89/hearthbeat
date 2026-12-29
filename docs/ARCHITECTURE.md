@@ -71,18 +71,24 @@ BigQuery — we film that.
 tokenized on the intended runtime path — the map is applied before AND after a
 local Gemma pass (`deep_scrub`, direct local HTTP, fail-closed parsing): the
 map handles what it knows, a local Gemma/Qwen tier scans for additional PII (a teacher's name in
-a school email), and `assert_clean` hard-fails on any survivor on the intended path. Cloud-side,
+a school email), and `assert_clean` stops the upload if a listed name is still there, also inside an id. It can miss a
+name of two to four letters with other letters stuck to it, also in an id like `sensor.samhome`, unless the map lists
+that id under `entity_ids`. Cloud-side,
 every instrumented outbound Gemini request is checked against the **configured
 protected-alias hash set** — a match blocks the call. BigQuery view
 `egress_violations_v` shows zero protected-alias matches for the filmed run
 (its only historical rows are the guard blocking our own build mistakes —
 kept separately).
 
+School email is also screened for prompt injection inside the house before the
+scrub runs, and held there if anything looks wrong. See
+[MAIL_BOUNDARY.md](MAIL_BOUNDARY.md).
+
 **4. Pull, never push.** The house exposes no webhook, no tunnel, no inbound
 socket. Actions flow: Dispatcher → Firestore `pending_actions` → poller claims
 by transaction → rehydrates tokens locally → executes in HA. Sensitive actions
 (messaging a person) stop in `permission_slips` until a human taps Approve on
-an HA companion-app notification (or the console standby). Human approval is
+an HA companion-app notification (or on the web page, if `ACCEPT_WEB_APPROVAL=1` is set in the house). Human approval is
 consent — it also lifts quiet-hours for that action.
 
 **5. A manual run is labeled, structurally.** `POST /run` authenticates

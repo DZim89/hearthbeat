@@ -10,7 +10,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+from fastapi.testclient import TestClient
+
+from app import server
 from app.server import _within_run_window
 
 T0 = datetime(2026, 8, 31, 13, 45, tzinfo=timezone.utc)
@@ -35,7 +40,6 @@ def _clean_subprocess_env(**extra: str) -> dict[str, str]:
         "PYTHONPATH": str(ROOT),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    # Preserve Windows process-bootstrap vars when present (CI is Linux).
     for key in ("SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "COMSPEC"):
         if key in os.environ:
             env[key] = os.environ[key]
@@ -222,3 +226,107 @@ def test_trigger_simulated_home_skips_token_without_credentials():
         "        assert 'FIRESTORE_EMULATOR_HOST' in str(exc), exc\n"
     )
     _run_isolated(script, _clean_subprocess_env(SIMULATED_HOME="1"))
+
+
+# ---- what anyone can open says nothing about the day ------------------------
+
+SECRET = ("nobody is home until 6", "doctor at 9", "Can we move dinner", "P_GRANDMA", "because of the doctor",
+          "front_door_unlock", "sneaky")
+
+
+@pytest.fixture()
+def page(monkeypatch):
+    now = datetime.now(timezone.utc)
+    action = {"created_at": now, "status": "done", "sensitive": True, "action": {
+        "action_type": "notify_family_member", "entity": "[[P_GRANDMA]]", "why": "because of the doctor"}}
+    rows = {
+        server.RUNS: {"started_at": now, "status": "done", "summary": "nobody is home until 6",
+                      "briefing_md": "[[P_KID1]] sees the doctor at 9", "stage_status": {"plan": "done"},
+                      "egress": {"checks": 11}, "denials": [
+                          {"rule": "unlisted_action_type:front_door_unlock", "stage": "loop", "detail": "sneaky"}]},
+        server.ACTIONS: [action, {**action, "action": {**action["action"], "action_type": "sneaky"}, "status": "sneaky"}],
+        server.SLIPS: [{"created_at": now, "action_type": "notify_family_member", "target": "[[P_GRANDMA]]",
+                        "status": "approved", "message": "Can we move dinner tonight?"}]}
+
+    class Row:
+        id, exists = "x", True
+
+        def __init__(self, data):
+            self.data = data
+
+        def to_dict(self):
+            return self.data
+
+        def get(self):
+            return self
+
+    monkeypatch.setattr(server, "db", lambda: SimpleNamespace(collection=lambda name: SimpleNamespace(
+        document=lambda key: Row(rows[name]),
+        where=lambda *a: SimpleNamespace(get=lambda: [Row(r) for r in rows[name]]))))
+    monkeypatch.setattr(server, "is_simulated", lambda: False)
+    monkeypatch.setenv("HEARTH_VIEW_PASSWORD", "pässword")
+    return TestClient(server.api)
+
+
+@pytest.mark.parametrize("query", ["", "?run=2026-08-31", "?run=2026-08-31&full=1"])
+def test_the_public_page_shows_counts_only(page, query):
+    text = page.get(f"/missioncontrol{query}").text
+    assert not [word for word in SECRET if word in text]
+    for said in ("notify_family_member</td><td>done</td><td>1", "other</td><td>other</td><td>1",
+                 "notify_family_member</td><td>approved</td><td>1", "unlisted_action_type</td><td>loop", "<b>11</b>"):
+        assert said in text
+
+
+def test_the_full_page_needs_the_password(page, monkeypatch):
+    full = "/missioncontrol/full"
+    for auth in (None, ("", ""), ("me", "wrong"), ("pässword", "")):
+        answer = page.get(full, auth=auth)
+        assert answer.status_code == 401 and "Basic" in answer.headers["www-authenticate"]
+        assert not [word for word in SECRET if word in answer.text]
+    for bad in ("Basic !!!", "Basic", "Bearer x", "Basic /////w=="):
+        assert page.get(full, headers={"authorization": bad}).status_code == 401
+    answer = page.get(full, auth=("me", "pässword"))
+    assert "nobody is home until 6" in answer.text and answer.headers["cache-control"] == "no-store"
+    monkeypatch.setenv("HEARTH_VIEW_PASSWORD", "")
+    assert page.get(full, auth=("me", "")).status_code == 401           # not set: nobody gets in
+
+
+def test_judge_mode_still_shows_its_made_up_day(page, monkeypatch):
+    monkeypatch.setattr(server, "is_simulated", lambda: True)
+    assert "nobody is home until 6" in page.get("/missioncontrol").text
+
+
+# ---- a decision is made once ------------------------------------------------
+
+@pytest.mark.parametrize("before, code", [("pending", 200), ("notified", 200), ("denied", 409), ("approved", 409),
+                                          ("expired", 409), ("done", 409)])
+def test_the_web_answer_counts_only_while_the_question_is_open(monkeypatch, before, code):
+    slip, action, changes = {"status": before, "action_id": "a"}, {"status": "as it was"}, []
+
+    class Ref:
+        exists = True
+
+        def __init__(self, row):
+            self.row = row
+
+        def get(self, transaction=None):
+            return self
+
+        def to_dict(self):
+            return dict(self.row)
+
+    class Tx:
+        def update(self, ref, change):
+            ref.row.update(change)
+            changes.append(change)
+
+    monkeypatch.setattr(server.firestore, "transactional", lambda f: f)
+    monkeypatch.setattr(server, "is_simulated", lambda: False)
+    monkeypatch.setenv("HEARTH_TRIGGER_TOKEN", "t")
+    monkeypatch.setattr(server, "db", lambda: SimpleNamespace(transaction=Tx, collection=lambda name: SimpleNamespace(
+        document=lambda key: Ref(slip if name == server.SLIPS else action))))
+    client = TestClient(server.api)
+    assert client.get("/slip/a/approve").status_code == 403
+    assert client.get("/slip/a/approve", headers={"x-hearth-token": "t"}).status_code == code
+    assert action["status"] == ("approved" if code == 200 else "as it was") and bool(changes) is (code == 200)
+    assert client.get("/slip/a/approve", headers={"x-hearth-token": "t"}).status_code == 409        # and not twice

@@ -1,0 +1,20 @@
+# Used by judge mode. The real file is config/ahead.local.yaml on the house
+# machine. It is gitignored, because the names in it say which school it is.
+# Leave out any part that you do not want. See docs/LOOKING_AHEAD.md.
+
+tonight_at: "19:00"             # when the lead hears about tomorrow. Leave it out for no message
+
+weather: weather.home
+forecast: daily                 # or twice_daily or hourly, whichever this weather entity has
+
+# Calendars that Home Assistant already has. The name is only used in the message.
+school_calendars:
+  calendar.school_district: Maplewood
+
+# Low when a number is below a limit, or when the state is a certain word.
+# These names go to the morning planner, so keep them as plain as this.
+pantry:
+  counter.pantry_milk: { name: milk, below: 1 }
+  input_select.pantry_lunch_bread: { name: lunch bread, low_when: low }
+
+lead: person.alex               # if still out, the message suggests the store on the way home
