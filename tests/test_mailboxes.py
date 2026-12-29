@@ -483,6 +483,19 @@ def test_a_mail_forwarded_as_a_file_comes_once_too(post, model):
     assert (outcome["home"], outcome["old"]) == ("1 kept", "1 twice")
 
 
+def test_two_forwarded_mails_with_the_same_words_are_two(post, model):
+    for label, day in (("home", "3 Mar"), ("old", "10 Mar")):
+        m, inner = EmailMessage(), EmailMessage()
+        m["From"], m["Subject"] = "coach@league.example", "Fwd: practice"
+        m.set_content("See attached")
+        inner["Subject"], inner["Date"] = "Practice", f"Wed, {day} 2027 10:00:00 -0800"
+        inner.set_content("Moved to tomorrow")
+        m.add_attachment(inner)
+        post.add(label, m.as_bytes())
+    outcome = mailboxes.read_all(NOW)
+    assert (outcome["home"], outcome["old"]) == ("1 kept", "1 kept")
+
+
 def test_a_very_long_word_takes_no_time():
     start = time.perf_counter()
     mailboxes._same_as("a@b.example", "x", "a" * 200_000, "")
@@ -765,6 +778,21 @@ def test_every_calendar_counts_once(calendars, monkeypatch):
     monkeypatch.setattr(privacy_gateway, "deep_scrub", fail)
     monkeypatch.setattr(family, "why_kept", unsure)
     assert snapshot_mirror.build_snapshot()["calendars_unread"] == 2
+
+
+def test_nothing_invisible_in_a_title_hides_a_name(calendars):
+    there, _ = calendars
+    there["calendar.hartwell_family"] = [_event("Ri\u200bley dentist"), _event("Potluck\u200b ")]
+    snap = snapshot_mirror.build_snapshot()
+    titles = [e["summary"] for e in snap["calendar"]]
+    assert snapshot_mirror._UNSAFE in titles and "Potluck" in titles and "Ri" not in json.dumps(snap["calendar"], ensure_ascii=False).replace("Riley", "")
+
+
+def test_the_calendar_that_has_more_of_the_same_counts(calendars):
+    there, _ = calendars
+    there[config.CALENDAR_ENTITY] = [_event("Dentist")]
+    there["calendar.hartwell_family"] = [_event("dentist", description="Bring braces"), _event("Dentist", description="Bring the card")]
+    assert [e["description"] for e in snapshot_mirror.build_snapshot()["calendar"] if e["summary"].lower() == "dentist"] == ["Bring braces", "Bring the card"]
 
 
 def test_two_alike_in_one_calendar_are_two(calendars):

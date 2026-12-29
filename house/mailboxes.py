@@ -213,8 +213,11 @@ def _whose(box: Mailbox, answer: dict[str, Any]) -> str:
     """The address that was really signed in."""
     if box.kind == "google":
         return str(_get(box, answer["access_token"], "profile").json()["emailAddress"]).lower()
-    body = str(answer["id_token"]).split(".")[1]        # straight from the provider over TLS, so not checked again
-    claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    try:
+        body = str(answer["id_token"]).split(".")[1]        # straight from the provider over TLS, so not checked again
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    except (KeyError, IndexError, ValueError):
+        return ""                                           # then it is not the right account
     return str(claims.get("email") or claims.get("preferred_username") or "").lower()
 
 
@@ -311,7 +314,7 @@ def _microsoft(box: Mailbox, access: str, since: datetime) -> Iterator[Raw]:
         return (_get(box, access, f"messages/{quote(mail_id, safe='')}/$value").content,
                 datetime.fromisoformat(at.replace("Z", "+00:00")))
 
-    url, params = "messages", {"$filter": f"receivedDateTime ge {since:%Y-%m-%dT%H:%M:%SZ}",
+    url, params = "messages", {"$filter": f"receivedDateTime ge {since.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}",
                                "$select": "id,parentFolderId,isDraft,receivedDateTime", "$top": "100"}
     for _ in range(MAX_PAGES):
         got = _get(box, access, url, **params).json()
@@ -372,7 +375,8 @@ def _same_as(sender: str, subject: str, body: str, files: str) -> str:
 def _content(part: Any) -> str:
     """Of an attachment. A mail that was forwarded as a file holds further parts, and no text of its own."""
     inside = part.get_payload()
-    return "".join(map(_content, inside)) if isinstance(inside, list) else str(inside)
+    who = "".join(f"{k}: {part[k]}\n" for k in ("from", "date", "subject") if part[k])
+    return who + ("".join(map(_content, inside)) if isinstance(inside, list) else str(inside))
 
 
 def _readable(raw: bytes) -> tuple[str, str, str, str]:
@@ -456,7 +460,8 @@ def _read_one(box: Mailbox, rules: family.Rules, state: dict[str, Any], now: dat
             counts["kept" if kept else "left out"] += 1
         if kept:        # what one inbox left out can still be kept by another, which may be less strict
             _hand_over(raw, name, folder)
-            state["same"].setdefault(same, []).append(arrived.timestamp())
+            if folder == config.WATCH_DIR:      # one that could not be sorted may still be, in another inbox
+                state["same"].setdefault(same, []).append(arrived.timestamp())
         settled(key)
     if not open_mail:
         state["done"][box.label] = now.timestamp()
