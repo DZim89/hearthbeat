@@ -71,6 +71,7 @@ def load_rules() -> Rules:
 
 
 def _plain(text: str) -> str:
+    text = re.sub(r"(?<=[\dapm])\s*(?:[-–—]|\bto\b)\s*(?=\d)", "-", text, flags=re.IGNORECASE)      # "7 to 11" is "7-11"
     return " ".join(re.sub(r"[^\w@&:/-]+", " ", text).lower().split())
 
 
@@ -124,13 +125,16 @@ def _hours(clock: tuple[str | None, ...]) -> tuple[time, time | None, bool] | No
     if not (begin := _minutes(clock[0] or "", clock[1], clock[2])):
         return None
     (start, sure), end = begin, None
+    if clock[0] and clock[0].startswith("0") and not clock[2]:      # "05:00" is the morning
+        start, sure = int(clock[0]) * 60 + int(clock[1] or 0), True
     if clock[3]:
         if not (stop := _minutes(clock[3], clock[4], clock[5])):
             return None
         if clock[5] and not clock[2] and int(clock[0] or 0) <= 12:      # "7-11pm" starts in the evening, "9-5pm" does not
             start = min((start, (start + 720) % 1440), key=lambda s: (stop[0] - s) % 1440 or 1440)
             sure = True
-        length = (stop[0] - start) % (1440 if clock[5] or int(clock[3]) > 12 else 720)
+        whole_day = clock[5] or any(int(clock[i] or 0) > 12 or (clock[i] or "").startswith("0") for i in (0, 3))     # "18:00-08:00"
+        length = (stop[0] - start) % (1440 if whole_day else 720)
         if not length:
             return None
         end = (start + length) % 1440

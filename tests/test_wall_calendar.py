@@ -277,6 +277,7 @@ DAY = date(2027, 3, 10)
     ("7-11", (7, 0), (11, 0)), ("12-7", (12, 0), (19, 0)), ("11-10", (11, 0), (22, 0)), ("2-10", (14, 0), (22, 0)), ("1 - 9", (13, 0), (21, 0)),
     ("9:30-5", (9, 30), (17, 0)), ("7a-3p", (7, 0), (15, 0)), ("6pm-11pm", (18, 0), (23, 0)), ("10–6", (10, 0), (18, 0)), ("8 to 4", (8, 0), (16, 0)),
     ("10p-6a", (22, 0), (6, 0)), ("5-12", (17, 0), (0, 0)), ("7-11pm", (19, 0), (23, 0)), ("9-5pm", (9, 0), (17, 0)), ("11pm-7", (23, 0), (7, 0)),
+    ("18:00-08:00", (18, 0), (8, 0)), ("20:00-10:00", (20, 0), (10, 0)), ("08:00-17:00", (8, 0), (17, 0)), ("22-6", (22, 0), (6, 0)), ("05:00-09:00", (5, 0), (9, 0)), ("08:00-05:00", (8, 0), (17, 0)),
 ])
 def test_a_time_range_is_always_work(rules, written, start, end):
     assert understand(DAY, written, rules) == Entry(DAY, "Casey works", f"2027-03-10 {written}", time(*start), time(*end))
@@ -423,6 +424,7 @@ def test_a_change_on_the_wall_shows_and_only_the_new_part_is_added(home, photo, 
 @pytest.mark.parametrize("before, after, same", [
     ("SCHOOL", "NO SCHOOL", False), ("BOOK FAIR", "BOOK FAlR", True), ("S.DENTIST @ 4", "S.DENT IST @ 4", True), ("VET @ 3", "VET @ 4", False),
     ("PIANO", "PIANO OFF", False), ("SAM GAME", "RILEY GAME", False), ("SOCCER", "S0CCER", False),
+    ("7-11", "7–11", True), ("7-11", "7 to 11", True), ("7-11", "7-10", False),
 ])
 def test_only_a_letter_read_differently_is_the_same(before, after, same):
     assert wall_calendar._same(f"2027-03-10 {before}", f"2027-03-10 {after}") is same
