@@ -30,7 +30,7 @@ something. `data/` is gitignored. The messages hold real names, so only your use
 
 - `GET /api/states`: the state of everything. Only media players, people, calendars, energy, the approval helper
   and what the token map names is kept. The rest is dropped in memory.
-- The family calendar for two days.
+- The family calendar for two days, and the further ones if there is a [sources file](FAMILY_SOURCES.md).
 - If there is an [ahead file](LOOKING_AHEAD.md): the weather, the school calendars for eleven days, the pantry
   items and whether the lead is home.
 - The [to-do list](DONE_AND_UNDO.md), if `TODO_ENTITY` is set.

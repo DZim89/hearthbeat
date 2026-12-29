@@ -91,6 +91,16 @@ AHEAD_PATH = Path(
     os.environ.get("AHEAD_PATH")
     or (REPO_ROOT / "fixtures" / "ahead.fixture.yaml" if SIMULATED else REPO_ROOT / "config" / "ahead.local.yaml")
 )
+# The family's mail accounts and further calendars, for house/mailboxes.py and the mirror. No file means none.
+SOURCES_PATH = Path(os.environ.get("SOURCES_PATH") or REPO_ROOT / "config" / "sources.local.yaml") if (
+    os.environ.get("SOURCES_PATH") or not SIMULATED) else None
+# The keys to read the mail accounts. In the home folder, because a Windows folder seen from WSL keeps no file modes.
+MAIL_KEYS_DIR = Path(os.environ.get("MAIL_KEYS_DIR") or "~/.config/hearthbeat/mail").expanduser()
+MAIL_STATE_PATH = Path(os.environ.get("MAIL_STATE_PATH", REPO_ROOT / "data" / "mail_seen.json"))
+MAIL_SECONDS = int(os.environ.get("MAIL_SECONDS", "600"))
+GOOGLE_MAIL_CLIENT_ID = os.environ.get("GOOGLE_MAIL_CLIENT_ID", "")
+GOOGLE_MAIL_CLIENT_SECRET = os.environ.get("GOOGLE_MAIL_CLIENT_SECRET", "")
+MICROSOFT_MAIL_CLIENT_ID = os.environ.get("MICROSOFT_MAIL_CLIENT_ID", "")
 AHEAD_STATE_PATH = Path(os.environ.get("AHEAD_STATE_PATH", REPO_ROOT / "data" / "ahead.json"))
 # What was already sent, so that a lost connection does not send it twice (house/outbox.py).
 OUTBOX_PATH = Path(os.environ.get("OUTBOX_PATH", REPO_ROOT / "data" / "outbox.json"))

@@ -113,10 +113,10 @@ def test_the_run_date_comes_from_the_run_itself(monkeypatch):
 
 
 def test_unscreened_mail_does_not_crowd_out_screened_mail(monkeypatch):
-    rows = [{"subject": "new", "received_at": NOW}] * 6 + [{"subject": "ok", "screen": {"version": 1}}] * 7
+    rows = [{"subject": "new", "received_at": NOW}] * 6 + [{"subject": "ok", "screen": {"version": 1}}] * 14
     _serve(monkeypatch, rows)
     out = tools.read_school_mail()
-    assert [m["subject"] for m in out["messages"]] == ["ok"] * 5 and out["unscreened"] == 6
+    assert [m["subject"] for m in out["messages"]] == ["ok"] * 12 and out["unscreened"] == 6
 
 
 class _Watcher(BaseLlm):

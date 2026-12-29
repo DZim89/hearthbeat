@@ -3,6 +3,7 @@
 School email is the one input to Hearthbeat that anybody on the internet can
 write. This is what stands between that text and the agents. It was added after
 the contest entry (tag `submission-2026-08-31`) and is not in the demo video.
+Mail can come from several accounts: [FAMILY_SOURCES.md](FAMILY_SOURCES.md).
 
 ```
 .eml ─► visible text ─► fixed rules ─► local model ─► links and tokens removed ─► PII scrub ─► cloud
@@ -49,7 +50,9 @@ never as quoted text.
 - It is not a browser. Styles it cannot be sure about are meant to count as
   visible, but one it reads wrongly could leave out a line that a reader would
   see, without a notice.
-- Calendar entries and media titles do not pass through it yet.
+- Calendar entries do not pass through all of it. A title that trips a fixed rule or holds a web
+  link is replaced by one fixed sentence, notes that trip a rule are left out, and links are
+  removed. The local model does not judge them. Media titles do not pass through it yet.
 - It will sometimes hold an honest email. The original stays in your inbox.
 - Gemma has not been measured on either job yet, only Qwen3 8B (below).
 

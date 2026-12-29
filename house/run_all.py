@@ -3,7 +3,7 @@
     python -m house.run_all
 
 Threads: snapshot mirror (15 min) · school-email ingest (watched folder) ·
-action poller (20 s). Judge mode seeds the watched folder with two fixture
+action poller (20 s) · mail accounts (10 min, only if there is a sources file). Judge mode seeds the watched folder with two fixture
 emails first, one real and one carrying a prompt injection that the mail guard
 must hold, so the whole story plays out unattended."""
 
@@ -30,12 +30,14 @@ def main() -> None:
                 shutil.copy(src, dst)
                 print(f"[run_all] judge mode: seeded fixture {name}")
 
-    from house import action_poller, email_ingest, snapshot_mirror
+    from house import action_poller, email_ingest, mailboxes, snapshot_mirror
 
+    has_mail = bool(mailboxes.load().mailboxes)       # a mistake in the file stops here, with a reason
     for name, target in [
         ("mirror", snapshot_mirror.main),
         ("ingest", email_ingest.main),
         ("poller", action_poller.main),
+        *([("mailboxes", mailboxes.loop)] if has_mail else []),
     ]:
         threading.Thread(target=target, name=name, daemon=True).start()
         print(f"[run_all] started {name}")

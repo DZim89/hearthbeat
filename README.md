@@ -196,6 +196,9 @@ python -m house.look                      # first: reads the house, sends nothin
 python -m house.run_all                   # mirror + email ingest + action poller
 ```
 
+To read several mail accounts and calendars, for family matters only, see
+[docs/FAMILY_SOURCES.md](docs/FAMILY_SOURCES.md).
+
 Home Assistant needs two 30-second additive pieces: a **Local Calendar**
 (`calendar.hearthbeat_family`) and the approval bridge in
 [docs/ha_automation.yaml](docs/ha_automation.yaml). Both are trivially

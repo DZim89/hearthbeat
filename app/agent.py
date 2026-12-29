@@ -160,7 +160,8 @@ def make_gatherers() -> ParallelAgent:
                 "school_mail_gatherer",
                 read_school_mail,
                 "anything school emails require the family to DO, with deadlines "
-                "(and say so if `unscreened` is above zero)",
+                "(and say so if `unscreened` is above zero). A mail's 'today' and 'tomorrow' "
+                "count from its received_at, so leave out what is already over",
                 extra="\n\n" + OUTSIDE_TEXT_RULES,
                 after_model_callback=withhold_unsafe_facts,
             ),
