@@ -187,6 +187,13 @@ def test_any_file_name_will_do(rules, model, tmp_path):
         wall_calendar.look(tmp_path / "none.jpg")
 
 
+def test_two_at_a_time_wait_for_each_other(home, monkeypatch):
+    held = []
+    monkeypatch.setattr(wall_calendar, "locked", MagicMock(side_effect=lambda path: held.append(path) or MagicMock()))
+    monkeypatch.setattr(wall_calendar, "_add", lambda: (len(held), 0, []))
+    assert wall_calendar.add() == (1, 0, []) and held[0].parent == config.WALL_DIR
+
+
 def test_the_photo_goes_to_the_house_only(monkeypatch):
     monkeypatch.setattr(httpx, "post", post := MagicMock())
     monkeypatch.setattr(config, "MODEL_MAY_BE_OUTSIDE", False)
@@ -199,10 +206,26 @@ def test_the_photo_goes_to_the_house_only(monkeypatch):
     monkeypatch.setattr(config, "OLLAMA_BASE", "http://127.0.0.1:11434")
     post.return_value.json.return_value = {"response": "ok"}
     assert privacy_gateway.ollama_generate("x", picture=b"photo", model="gemma4", timeout=600) == "ok"
+    assert [c.kwargs["url"].rsplit("/", 1)[1] for c in post.call_args_list] == ["show", "generate"]       # where the model runs, then the photo
     sent = post.call_args.kwargs
     assert sent["json"]["images"] == ["cGhvdG8="] and sent["json"]["model"] == "gemma4" and sent["timeout"] == 600
     privacy_gateway.ollama_generate("x")
     assert "images" not in post.call_args.kwargs["json"] and post.call_args.kwargs["json"]["model"] == config.GEMMA_MODEL
+
+
+@pytest.mark.parametrize("name, says", [("gemma4:cloud", {}), ("gemma4:31b-cloud", {}), ("Gemma4:Cloud", {}), ("mine", {"remote_host": "https://x"})])
+def test_a_model_that_runs_in_a_cloud_gets_nothing(monkeypatch, name, says):
+    """Ollama passes these on by itself, so the address of the server in the house says nothing."""
+    monkeypatch.setattr(httpx, "post", post := MagicMock())
+    post.return_value.json.return_value = {"response": "ok", **says}
+    monkeypatch.setattr(config, "OLLAMA_BASE", "http://127.0.0.1:11434")
+    monkeypatch.setattr(config, "GEMMA_MODEL", name)
+    for allowed, more in ((False, {"picture": b"photo", "model": name}), (True, {"picture": b"photo", "model": name}), (False, {})):
+        monkeypatch.setattr(config, "MODEL_MAY_BE_OUTSIDE", allowed)
+        with pytest.raises(privacy_gateway.NotReachable, match="runs in a cloud"):
+            privacy_gateway.ollama_generate("x", **more)
+    assert all(c.kwargs["url"].endswith("/api/show") for c in post.call_args_list)
+    assert (config.OLLAMA_BASE, name) not in privacy_gateway._runs_here
 
 
 # ---- which day is which -----------------------------------------------------
@@ -278,6 +301,7 @@ DAY = date(2027, 3, 10)
     ("9:30-5", (9, 30), (17, 0)), ("7a-3p", (7, 0), (15, 0)), ("6pm-11pm", (18, 0), (23, 0)), ("10–6", (10, 0), (18, 0)), ("8 to 4", (8, 0), (16, 0)),
     ("10p-6a", (22, 0), (6, 0)), ("5-12", (17, 0), (0, 0)), ("7-11pm", (19, 0), (23, 0)), ("9-5pm", (9, 0), (17, 0)), ("11pm-7", (23, 0), (7, 0)),
     ("18:00-08:00", (18, 0), (8, 0)), ("20:00-10:00", (20, 0), (10, 0)), ("08:00-17:00", (8, 0), (17, 0)), ("22-6", (22, 0), (6, 0)), ("05:00-09:00", (5, 0), (9, 0)), ("08:00-05:00", (8, 0), (17, 0)),
+    ("20:00-04:00", (20, 0), (4, 0)), ("22:00-05:30", (22, 0), (5, 30)), ("8-05", (8, 0), (17, 0)),
 ])
 def test_a_time_range_is_always_work(rules, written, start, end):
     assert understand(DAY, written, rules) == Entry(DAY, "Casey works", f"2027-03-10 {written}", time(*start), time(*end))

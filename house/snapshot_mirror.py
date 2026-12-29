@@ -115,7 +115,11 @@ def _without_doubles(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for key, source in many:
         if key not in take or many[key, source] > many[key, take[key]]:
             take[key] = source
-    return [ev for key, ev in zip(keys, found, strict=True) if take[key] == ev.get(_FURTHER)]
+    notes: dict[Any, Any] = {}          # what only the copy in another calendar says
+    for key, ev in zip(keys, found, strict=True):
+        notes[key] = notes.get(key) or ev.get("description")
+    return [{**ev, "description": ev.get("description") or notes[key]}
+            for key, ev in zip(keys, found, strict=True) if take[key] == ev.get(_FURTHER)]
 
 
 def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:

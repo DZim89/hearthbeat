@@ -375,7 +375,7 @@ def _same_as(sender: str, subject: str, body: str, files: str) -> str:
 def _content(part: Any) -> str:
     """Of an attachment. A mail that was forwarded as a file holds further parts, and no text of its own."""
     inside = part.get_payload()
-    who = "".join(f"{k}: {part[k]}\n" for k in ("from", "date", "subject") if part[k])
+    who = "".join(f"{k}: {v}\n" for k, v in part.raw_items() if k.lower() in ("from", "date", "subject"))      # as written, also a broken one
     return who + ("".join(map(_content, inside)) if isinstance(inside, list) else str(inside))
 
 
@@ -395,6 +395,16 @@ def _hand_over(raw: bytes, name: str, folder: Path) -> None:
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
         f.write(raw)
     os.replace(tmp, folder / f"{name}.eml")
+
+
+def _no_longer_held(same: str) -> None:
+    """Another inbox could sort this mail, so nobody has to read the copy that was set aside."""
+    for path in (config.WATCH_DIR / "failed").glob("mail-*.eml"):
+        try:
+            if _same_as(*_readable(path.read_bytes())) == same:
+                mail_guard.mark_told([path])
+        except Exception as e:  # noqa: BLE001      then a person is told about it, as before
+            print(f"[mail] a mail that was set aside could not be compared: {type(e).__name__}")
 
 
 def _since(box: Mailbox, state: dict[str, Any], now: datetime) -> datetime:
@@ -462,6 +472,7 @@ def _read_one(box: Mailbox, rules: family.Rules, state: dict[str, Any], now: dat
             _hand_over(raw, name, folder)
             if folder == config.WATCH_DIR:      # one that could not be sorted may still be, in another inbox
                 state["same"].setdefault(same, []).append(arrived.timestamp())
+                _no_longer_held(same)
         settled(key)
     if not open_mail:
         state["done"][box.label] = now.timestamp()

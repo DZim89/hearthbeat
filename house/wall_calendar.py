@@ -32,6 +32,7 @@ import yaml
 from app.policy import load_policy
 from house import board, config, ha
 from house.privacy_gateway import NotReachable, ollama_generate
+from house.lock import locked
 
 DAY_PROMPT = """This picture shows one box of a wall calendar: one day, with its number in a corner. People
 write in it by hand. The number of the day is one number, never a time range like 9-5. Write down everything that is handwritten in it, exactly as it is written. Words that go
@@ -135,6 +136,9 @@ def _hours(clock: tuple[str | None, ...]) -> tuple[time, time | None, bool] | No
             sure = True
         whole_day = clock[5] or any(int(clock[i] or 0) > 12 or (clock[i] or "").startswith("0") for i in (0, 3))     # "18:00-08:00"
         length = (stop[0] - start) % (1440 if whole_day else 720)
+        if clock[3].startswith("0") and not clock[5]:       # "20:00-04:00" ends in the morning, but "08:00-05:00" is a day at work
+            night = (int(clock[3]) * 60 + int(clock[4] or 0) - start) % 1440
+            length = night if 0 < night <= 960 else length
         if not length:
             return None
         end = (start + length) % 1440
@@ -499,6 +503,11 @@ def _by_hand(row: Any) -> dict[str, Any] | None:
 
 def add() -> tuple[int, int, list[dict[str, Any]]]:
     """(added, already there, gone). Only what the checked file says is new, and only once."""
+    with locked(config.WALL_DIR / ".lock"):         # two at a time would both add it
+        return _add()
+
+
+def _add() -> tuple[int, int, list[dict[str, Any]]]:
     try:
         reading, as_read = _load("reading.yaml"), _load("as_read.yaml")
     except yaml.YAMLError as e:
