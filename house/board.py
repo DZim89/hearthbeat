@@ -39,9 +39,11 @@ class Grey:
     pixels: bytes
 
 
-def width_of(photo: Path) -> int:
-    out = _ffmpeg("-select_streams", "v:0", "-show_entries", "stream=width", "-of", "csv=p=0", str(photo), program="ffprobe")
-    return int(out.split()[0].strip(b","))
+def width_of(photo: Path, grey: Grey) -> int:
+    """In pixels, the way the photo is seen: a phone writes down a turned one lying on its side."""
+    out = _ffmpeg("-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", str(photo), program="ffprobe")
+    width, height = (int(n) for n in out.split()[0].strip(b",").split(b",")[:2])
+    return width if (width > height) == (grey.width > grey.height) else height
 
 
 def open_grey(photo: Path) -> Grey:
@@ -285,7 +287,7 @@ def colors(photo: Path, view: list[float], grey: Grey, rows: int, cell: tuple[in
 @dataclass(frozen=True)
 class Marks:
     frame: float                # how strong a box there is around the number, see drawn()
-    on_the_line: bool           # what is written below the number is all at the lower line
+    on_the_line: bool           # something is written on the line to the box below
 
 
 def marks(box: list[list[tuple[int, int, int]]]) -> Marks:
@@ -295,7 +297,7 @@ def marks(box: list[list[tuple[int, int, int]]]) -> Marks:
     paper, tint = flat[len(flat) // 2][0], sorted(c for _, c in flat)[len(flat) // 2]
     ink = [[(paper - sum(p) > 200) or (max(p) - min(p) - tint > 28 and sum(p) < paper) for p in line] for line in box]
     seen = [[False] * w for _ in range(h)]
-    frame, low, high = 0.0, 0, 0
+    frame, low, lowest = 0.0, 0, 0
 
     def strong(at: Point) -> float:
         p = box[int(at[1])][int(at[0])]
@@ -325,10 +327,8 @@ def marks(box: list[list[tuple[int, int, int]]]) -> Marks:
             if wide > 0.9 or tall > 0.9 or right < 0.03 * w or left > 0.97 * w or bottom < 0.36 * h:
                 continue                                            # a printed line, a neighbour, or the number and what is next to it
             if top >= 0.78 * h:
-                low += len(blob)
-            else:
-                high += len(blob)
-    return Marks(frame, low > 12 and high < low / 6)
+                low, lowest = low + len(blob), max(lowest, bottom)
+    return Marks(frame, low > 12 and lowest >= 0.96 * h)
 
 
 def _around(blob: list[Point], left: float, right: float, top: float, bottom: float, strong: Callable[[Point], float]) -> float:

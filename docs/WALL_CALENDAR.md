@@ -11,9 +11,9 @@ python -m house.wall_calendar --add         # adds what is new there, after you 
 The entries go to `CALENDAR_ENTITY`, or to another calendar in Home Assistant if you set
 `WALL_CALENDAR_ENTITY`. A Google calendar there has to be connected with read and write access.
 
-It runs only when you start it. The photo stays in the house, and so does every word on it: nothing of
-it goes to the cloud part of Hearthbeat, except what later stands on the family calendar and goes
-through the same scrub as every other entry. The program refuses a model outside the house.
+It runs only when you start it. The photo never leaves the house: a model outside is refused, also with
+`MODEL_MAY_BE_OUTSIDE=1`. What you add goes where your calendar is, so to Google if it is a Google calendar.
+The cloud part of Hearthbeat sees it only as it sees every other entry, after the scrub.
 
 ## Who does what
 
@@ -34,7 +34,7 @@ Every family writes in its own way, so there is no built-in meaning. Yours stand
 `config/wall_calendar.local.yaml` (gitignored), in the form of
 [fixtures/wall_calendar.fixture.yaml](../fixtures/wall_calendar.fixture.yaml):
 
-- `worker`: a time range on a day, like "7-11", is this person's work. Without AM or PM, 6 to 11 is the
+- `worker`: a time range by itself, like "7-11", is this person's work. Without AM or PM, 6 to 11 is the
   morning and 12 to 5 the afternoon, and the end is the next such hour after the start.
 - `initials` and `after_initial`: "R.ORTHO @ 2" is Riley's, at 2 PM.
 - `boxed`: what a drawn box around the number of a day means.
@@ -45,22 +45,32 @@ to month. A big cross over a day that has passed is ignored, and what is under i
 
 ## When it isn't sure
 
-It asks, and never guesses: an initial it doesn't know, a word it can't read, a box without a meaning, or an
-entry on the line between two days. The questions stand at the top of `reading.yaml`. Put the answer in
-your rules, or add the entry to the list there, with `written` as it stands on the wall. The next photo
-of the same board then doesn't ask again.
+It asks: an initial it doesn't know, a word or a day it can't read, a drawn box without a meaning, "dinner @ 7"
+(in the morning?), a number that could be a time, an entry on the line between two days, and one in a box
+that holds two days. The questions stand under `ask` in `reading.yaml`, with what is known already filled
+in. Fill in the rest and it is added with the others. What you leave empty is asked again.
+
+## Checking it
+
+Everything it is sure of stands under `new`. Correct what is wrong, and take out what should not be added.
+Both are remembered, so the next photo of the same board doesn't bring it back. If the file has a slip,
+like a time that is none, it says so before anything is added. A new photo keeps a file that you have not
+added yet, under another name.
 
 ## When the wall changes
 
-Each photo is compared with the last reading that you checked. `new` and `gone` in the file show what
-changed. `--add` adds what is new, and nothing twice: an entry that the family calendar already has, with the
-same title, day and start, is left as it is. It deletes nothing. What is gone from the wall is listed
-for you to delete.
+Each photo is compared with what you checked before. `new` shows what came, and `gone` what is no longer on
+the same month's board. `--add` adds nothing twice: an entry that the calendar already has, with the
+same title, day and start, is left as it is. It deletes nothing. What is gone is listed for you to delete.
+If the model only missed it, take it out of `gone`.
 
 ## What to know
 
 - A photo from straight in front, without glare, and with the whole table in it works best. If a week is
   less than 1,500 pixels wide, thin things like a drawn box can be missed, and it says so.
+- The month is worked out from the day numbers alone, because its name is often not in the photo. Two
+  months can have the same numbers, so for a board that is not for now it asks you to look at the month.
+- An iPhone may save photos as HEIC. Save or send it as JPEG.
 - The table has to be printed, with 7 columns. A calendar drawn by hand was not tried.
 - ffmpeg has to be installed. It opens and cuts the photo.
 - Tested with one made-up picture, one real photo and one model. Handwriting differs, so look at every reading.

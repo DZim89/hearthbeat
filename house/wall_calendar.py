@@ -12,11 +12,13 @@ See docs/WALL_CALENDAR.md.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
+import shutil
 import sys
-from collections import Counter
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -24,14 +26,15 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import httpx
 import yaml
 
 from app.policy import load_policy
 from house import board, config, ha
-from house.privacy_gateway import ollama_generate
+from house.privacy_gateway import NotReachable, ollama_generate
 
 DAY_PROMPT = """This picture shows one box of a wall calendar: one day, with its number in a corner. People
-write in it by hand. Write down everything that is handwritten in it, exactly as it is written. Words that go
+write in it by hand. The number of the day is one number, never a time range like 9-5. Write down everything that is handwritten in it, exactly as it is written. Words that go
 on in the next line are one entry. A time range next to the number is an entry by itself. Leave out a big cross
 over the whole box, and read what is under it. If a word cannot be read, put a ? in its place. Never add
 anything that is not there. Most boxes hold nothing but the number.
@@ -77,67 +80,115 @@ def _plain(text: str) -> str:
 class Entry:
     day: date
     title: str
-    written: str                    # as it stands on the wall
+    on_wall: str                    # the day of its box and the words, as the photo shows them. This is how it is known again
     start: time | None = None       # none: all day
-    end: time | None = None
+    end: time | None = None         # not after the start: on the next day
 
     def row(self) -> dict[str, Any]:
-        return {"day": self.day.isoformat(), "title": self.title, "written": self.written,
-                **({"from": f"{self.start:%H:%M}"} if self.start else {}), **({"to": f"{self.end:%H:%M}"} if self.end else {})}
+        return {"day": self.day.isoformat(), "title": self.title, **({"from": f"{self.start:%H:%M}"} if self.start else {}),
+                **({"to": f"{self.end:%H:%M}"} if self.end else {}), "on_wall": self.on_wall}
 
 
-_CLOCK = r"(\d{1,2})(?:[:.](\d\d))?\s*([ap])?\.?m?\.?"
+@dataclass(frozen=True)
+class Ask:
+    """A question, and what is known already. What has no value is for a person to fill in."""
+    question: str
+    on_wall: str
+    known: dict[str, Any]
+
+    def row(self) -> dict[str, Any]:
+        return {"question": self.question, **self.known, "on_wall": self.on_wall}
+
+
+_CLOCK = r"(\d{1,2})(?:[:.](\d\d))?\s*(?:([ap])\.?(?:m\b\.?)?(?![a-z]))?"
+_SPAN = rf"{_CLOCK}(?:\s*(?:-|–|—|\bto\b)\s*{_CLOCK})?"
 _RANGE = re.compile(rf"^{_CLOCK}\s*(?:-|–|—|to)\s*{_CLOCK}$", re.IGNORECASE)
-_AT = re.compile(rf"\s*(?:@|\bat\b)\s*{_CLOCK}$", re.IGNORECASE)
+_AFTER = re.compile(rf"^(?P<title>.*?)\s*(?P<at>@|\bat\b|\s)\s*{_SPAN}$", re.IGNORECASE)
+_BEFORE = re.compile(rf"^{_SPAN}\s+(?P<title>\D.*)$", re.IGNORECASE)
 
 
-def _clock(hour: str, minute: str | None, half: str | None, after: time | None = None) -> time | None:
-    """An hour without AM or PM: 6 to 11 is the morning, 12 to 5 the afternoon. An end is the next such hour after the start."""
+def _minutes(hour: str, minute: str | None, half: str | None) -> tuple[int, bool] | None:
+    """(minutes after midnight, whether that is sure). Without AM or PM, 6 to 11 is the morning and 12 to 5 the afternoon."""
     h, m = int(hour), int(minute or 0)
-    if not 0 <= h <= 23 or m > 59 or h > 12 and half:
+    if h > 23 or m > 59 or half and not 1 <= h <= 12:
         return None
     if half:
-        h = h % 12 + (12 if half.lower() == "p" else 0)
-    elif 1 <= h <= 12:
-        choices = [time(h % 12, m), time(h % 12 + 12, m)]
-        if after is not None:
-            return next((t for t in choices if t > after), None)
-        h = h % 12 + (0 if 6 <= h <= 11 else 12)
-    found = time(h, m)
-    return found if after is None or found > after else None
+        return (h % 12 + (12 if half.lower() == "p" else 0)) * 60 + m, True
+    if not 1 <= h <= 12:
+        return h * 60 + m, True
+    return (h % 12 + (0 if 6 <= h <= 11 else 12)) * 60 + m, not 6 <= h <= 9
 
 
-def understand(day: date, written: str, rules: Rules) -> Entry | str:
-    """An entry, "" for something to ignore, or a question."""
-    text, when = " ".join(written.split()), f"{day:%A, %B} {day.day}"
+def _hours(clock: tuple[str | None, ...]) -> tuple[time, time | None, bool] | None:
+    """(from, to, whether it is sure) of "7-11" and the like. The end is the next such hour after the start."""
+    if not (begin := _minutes(clock[0] or "", clock[1], clock[2])):
+        return None
+    (start, sure), end = begin, None
+    if clock[3]:
+        if not (stop := _minutes(clock[3], clock[4], clock[5])):
+            return None
+        if clock[5] and not clock[2] and int(clock[0] or 0) <= 12:      # "7-11pm" starts in the evening, "9-5pm" does not
+            start = min((start, (start + 720) % 1440), key=lambda s: (stop[0] - s) % 1440 or 1440)
+            sure = True
+        length = (stop[0] - start) % (1440 if clock[5] or int(clock[3]) > 12 else 720)
+        if not length:
+            return None
+        end = (start + length) % 1440
+    return time(*divmod(start, 60)), None if end is None else time(*divmod(end, 60)), sure
+
+
+def _on_wall(day: date, text: str) -> str:
+    return f"{day.isoformat()} {' '.join(text.split())}".strip()
+
+
+def understand(day: date, written: str, rules: Rules) -> Entry | Ask | None:
+    """What one entry in the box of this day means. None: it is to be ignored."""
+    text, when, here = " ".join(written.split()), f"{day:%A, %B} {day.day}", _on_wall(day, written)
+
+    def ask(question: str, **known: Any) -> Ask:
+        return Ask(f"{when}: {question}", here, {"day": day.isoformat(), "title": None, **known})
     if _plain(text) in rules.means:
         title = rules.means[_plain(text)]
-        return Entry(day, title, text) if title else ""
+        return Entry(day, title, here) if title else None
     if "?" in text:
-        return f"{when}: I can only read \"{text}\". What does it say?"
+        return ask(f"I can only read \"{text}\". What does it say?")
     if m := _RANGE.match(text):
-        start = _clock(m[1], m[2], m[3])
-        end = _clock(m[4], m[5], m[6], start) if start else None
-        if not start or not end:
-            return f"{when}: \"{text}\" is not a time range that I understand. From when to when is it?"
-        return Entry(day, f"{rules.worker} works", text, start, end) if rules.worker else (
-            f"{when}: whose hours are \"{text}\"?")
-    start, title = None, text
-    if m := _AT.search(text):
-        start, title = _clock(m[1], m[2], m[3]), text[:m.start()].strip(" ,.-")
-        if not start or not title:
-            return f"{when}: what is \"{text}\", and when?"
-    if rules.after_initial and (m := re.match(
-            rf"^([a-z])[\s.]*({'|'.join(map(re.escape, rules.after_initial))})\b(.*)$", title, re.IGNORECASE)):
+        hours = _hours(m.groups())
+        if not hours:
+            return ask(f"\"{text}\" is not a time range that I understand. From when to when is it?",
+                       **({"title": f"{rules.worker} works"} if rules.worker else {}), **{"from": None, "to": None})
+        if not rules.worker:
+            return ask(f"whose hours are \"{text}\"?", **_times(*hours[:2]))
+        return Entry(day, f"{rules.worker} works", here, *hours[:2])
+    title, hours, sure = text, None, True
+    if m := _AFTER.match(text) or _BEFORE.match(text):
+        clock = m.groups()[2:] if m.re is _AFTER else m.groups()[:6]
+        marked = m.re is _AFTER and m["at"].strip() or any(clock[i] for i in (1, 2, 4, 5))
+        hours, title = _hours(clock), m["title"].strip(" ,.-@")
+        if not hours or not title:
+            return ask(f"what is \"{text}\", and when?", **{"from": None, "to": None})
+        sure = bool(marked and hours[2])
+    words = "|".join(r"\s?".join(map(re.escape, w)) for w in rules.after_initial)       # handwriting has gaps
+    if words and (m := re.match(
+            rf"^([a-z])[\s.]*({words})\b(.*)$", title, re.IGNORECASE)):
         who = rules.initials.get(m[1].upper())
         if not who:
-            return f"{when}: whose is \"{text}\"? I don't know the {m[1].upper()} yet."
-        title = f"{who}: {m[2].lower()}{m[3]}"
+            return ask(f"whose is \"{text}\"? I don't know the {m[1].upper()} yet.", **(_times(*hours[:2]) if hours else {}))
+        title = f"{who}: {next(w for w in rules.after_initial if w.replace(' ', '') == m[2].lower().replace(' ', ''))}{m[3]}"
     elif not re.search(r"[^\W\d_]{2}", title):
-        return f"{when}: what does \"{text}\" mean?"
+        return ask(f"what does \"{text}\" mean?")
     elif title.isupper():
         title = title.capitalize()
-    return Entry(day, title, text, start, time(start.hour + 1, start.minute) if start and start.hour < 23 else None)
+    if not sure:
+        return ask(f"at what time is \"{text}\"? Without a time in it, take out the line \"from\".", title=title, **{"from": None, "to": None})
+    if not hours:
+        return Entry(day, title, here)
+    start, end = hours[0], hours[1] or time((hours[0].hour + 1) % 24, hours[0].minute)
+    return Entry(day, title, here, start, end)
+
+
+def _times(start: time, end: time | None) -> dict[str, str]:
+    return {"from": f"{start:%H:%M}", **({"to": f"{end:%H:%M}"} if end else {})}
 
 
 # ---- which day is which -----------------------------------------------------
@@ -147,55 +198,88 @@ class Box:
     number: str
     lines: tuple[str, ...]
     boxed: bool = False
-    on_the_line: bool = False       # all of it is written on the line to the box below
+    on_the_line: bool = False       # something is written on the line to the box below
+    unread: bool = False            # the model gave no answer that can be used
+
+
+def _numbers(box: Box) -> list[int]:
+    """Mostly one. Some calendars put the 23rd and the 30th into one box."""
+    found = [int(n) for n in re.findall(r"\d+", box.number)]
+    return found if 0 < len(found) <= 2 and all(1 <= n <= 31 for n in found) else []
 
 
 def first_day(boxes: list[Box], today: date) -> date:
     """The day of the first box, from all the numbers together. One that was read wrongly does not matter,
     because the others still fit only one stretch of days."""
-    numbers = [int(b.number) if re.fullmatch(r"[1-9]|[12]\d|3[01]", b.number) else None for b in boxes]
-    there = [i for i, n in enumerate(numbers) if n]
+    there = {i: n[0] for i, b in enumerate(boxes) if (n := _numbers(b))}
     fits: list[tuple[float, date]] = []
-    for back in range(-21, 50):         # a photo is taken while the board is in use, or shortly before or after
-        start = today - timedelta(days=back)
-        if start.weekday() not in (6, 0):           # weeks on the wall start on Sunday or Monday
-            continue
-        right = sum(numbers[i] == (start + timedelta(days=i)).day for i in there)
-        fits.append((right / max(len(there), 1), start))
-    fits.sort(reverse=True)
-    if len(there) < 20 or fits[0][0] < 0.7:
+    for off in range(-180, 181):        # so that the right month is always among them, however early the photo is
+        start = today + timedelta(days=off)
+        if start.weekday() in (6, 0):           # weeks on the wall start on Sunday or Monday
+            right = sum(n == (start + timedelta(days=i)).day for i, n in there.items())
+            fits.append((right / max(len(there), 1), start))
+    best = max(fits)[0]
+    if len(there) < 20 or best < 0.7:
         raise Unclear("I could not read enough of the day numbers. A photo from straight in front, with no glare, would help")
-    if fits[1][0] > fits[0][0] - 0.08:
+
+    def away(start: date) -> int:
+        return max((start - today).days, (today - start).days - len(boxes) + 1, 0)
+    # April and July can look alike. The one on the wall now is meant, but not if both are near.
+    alike = sorted((away(start), start, share) for share, start in fits if share > best - 0.08)
+    if len(alike) > 1 and (alike[1][0] - alike[0][0] < 30 or alike[0][2] < best):
         raise Unclear("the day numbers fit more than one month, so I can't tell which one it is")
-    return fits[0][1]
+    return alike[0][1]
 
 
-def interpret(boxes: list[Box], today: date, rules: Rules, checked: list[dict[str, Any]] = ()) -> tuple[date, list[Entry], list[str]]:     # type: ignore[assignment]
-    """`checked`: what a person said yes to earlier. The same words on the same day mean the same again, so nothing is asked twice."""
-    start, entries, questions = first_day(boxes, today), [], []
-    known = {_key(r): Entry(date.fromisoformat(r["day"]), r["title"], r["written"],
-                            *(time.fromisoformat(r[k]) if r.get(k) else None for k in ("from", "to"))) for r in checked}
-    for i, box in enumerate(boxes):
-        day = start + timedelta(days=i)
-        if not box.number and not box.lines:
-            continue                                # an unused box before the 1st or after the last day
-        if box.on_the_line and i + board.COLUMNS < len(boxes):
-            below = day + timedelta(days=board.COLUMNS)
-            for line in box.lines:
-                if old := next((known[k] for d in (day, below) if (k := (d.isoformat(), _plain(line))) in known), None):
-                    entries.append(old)
-                elif _plain(line) not in rules.means or rules.means[_plain(line)]:
-                    questions.append(f"\"{line}\" stands on the line between {day:%B} {day.day} and {below:%B} {below.day}. Which day is it?")
+def main_month(first: date, count: int) -> date:
+    return (first + timedelta(days=count // 2)).replace(day=1)
+
+
+FRAME = "a box around the number"
+
+
+def interpret(boxes: list[Box], today: date, rules: Rules) -> tuple[date, list[Entry | Ask], list[str]]:
+    """(day of the first box, everything on the board, notes about the photo as a whole)."""
+    start, found, notes = first_day(boxes, today), [], []
+    days = [start + timedelta(days=i) for i in range(len(boxes))]
+    shown = set(days)
+    for day, box in zip(days, boxes, strict=True):
+        name, numbers = f"{day:%A, %B} {day.day}", _numbers(box)
+        if box.unread:
+            found.append(Ask(f"{name}: I could not read this day. What stands there?", _on_wall(day, ""), {"day": day.isoformat(), "title": None}))
             continue
         if box.boxed:
-            if rules.boxed:
-                entries.append(Entry(day, rules.boxed, "a box around the number"))
-            else:
-                questions.append(f"{day:%A, %B} {day.day}: what does the box around the number mean?")
-        found = [known.get((day.isoformat(), _plain(line))) or understand(day, line, rules) for line in box.lines]
-        entries += [f for f in found if isinstance(f, Entry)]
-        questions += [f for f in found if isinstance(f, str) and f]
-    return start, entries, questions
+            found.append(Entry(day, rules.boxed, _on_wall(day, FRAME)) if rules.boxed else
+                         Ask(f"{name}: what does the box around the number mean?", _on_wall(day, FRAME), {"day": day.isoformat(), "title": None}))
+        second = day + timedelta(days=board.COLUMNS)
+        two = len(numbers) == 2 and numbers == [day.day, second.day]
+        if two:
+            shown.add(second)
+        unused = not numbers and day.month != main_month(start, len(boxes)).month
+        lines = list({_plain(x): x for x in box.lines}.values())
+        words = [x for x in lines if not _RANGE.match(x)]
+        for line in lines:
+            got = understand(day, line, rules)
+            between = ""
+            if got and two:
+                between = f"stands in the box of both {day:%B} {day.day} and {second:%B} {second.day}"
+            elif got and box.on_the_line and second <= days[-1] and words and line == words[-1]:       # the lowest one
+                between = f"stands on the line between {day:%B} {day.day} and {second:%B} {second.day}"
+            elif got and unused:
+                between = f"stands in a box without a number, which could be {day:%B} {day.day}"
+            if got and between:
+                known = got.row() if isinstance(got, Entry) else {"title": None, **got.known}
+                got = Ask(f"\"{line}\" {between}. Which day is it?", _on_wall(day, line),
+                          {**{k: known[k] for k in ("title", "from", "to") if k in known}, "day": None})
+            if got:
+                found.append(got)
+    month = main_month(start, len(boxes))
+    missing = [d for i in range(31) if (d := month + timedelta(days=i)).month == month.month and d not in shown]
+    if missing:
+        notes.append(f"{missing[0]:%B} {missing[0].day} to {missing[-1]:%B} {missing[-1].day} is not in the photo. Is the whole table in it?")
+    if not start <= today <= days[-1]:
+        notes.append(f"I take this for {month:%B %Y}, which is not now. Is that right?")
+    return start, found, notes
 
 
 # ---- looking at the photo ---------------------------------------------------
@@ -209,22 +293,37 @@ def _json(raw: str) -> dict[str, Any]:
 
 
 def _ask(prompt: str, picture: bytes, use: Callable[[dict[str, Any]], Any]) -> Any:
-    """Two tries. An answer of the wrong form is no answer."""
-    for last in (False, True):
+    """Two tries. An answer of the wrong form is no answer: None."""
+    for _ in range(2):
         try:
             return use(_json(ollama_generate(prompt, 300, picture, config.WALL_MODEL, timeout=600)))
-        except (ValueError, KeyError, TypeError) as e:
-            if last:
-                raise Unclear("the model at home gave no answer that I can use") from e
-    raise AssertionError
+        except NotReachable:
+            raise
+        except (ValueError, KeyError, TypeError, RuntimeError) as e:       # the last: it was cut off
+            print(f"[wall] no answer that can be used: {type(e).__name__}")
+    return None
+
+
+_ONE = re.compile(r"[1-9]|[12]\d|3[01]")
 
 
 def _day(answer: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     lines = answer["entries"]
     if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
         raise ValueError("no list of entries")
-    number = str(answer.get("number") or "").strip()
-    return number, tuple(t for x in lines if (t := " ".join(x.split())[:120]) and t != number)
+    number, lines = str(answer.get("number") or "").strip(), [t for x in lines if (t := " ".join(x.split())[:120])]
+    if _RANGE.match(number):            # it mixes up the two that stand side by side
+        lines.insert(0, number)
+        number = next((x for x in lines if _ONE.fullmatch(x)), "")
+    out: list[str] = []
+    for x in lines:
+        if x == number:
+            continue
+        if out and re.match(r"(?:@|at\b)", x, re.IGNORECASE):        # a time that got a line of its own
+            out[-1] += f" {x}"
+        else:
+            out.append(x)
+    return number, tuple(out)
 
 
 SHARP = 1500        # pixels from the first day of a week to the last
@@ -232,18 +331,26 @@ SHARP = 1500        # pixels from the first day of a week to the last
 
 def look(photo: Path, show: Callable[[str], None] = print) -> tuple[list[Box], bool]:
     """All days of the board, and whether the photo is sharp enough to trust it with the thin things."""
-    grey = board.open_grey(photo)
-    view, rows = board.find(grey)
-    (left, _), (right, _) = board.see(view, 0, 0), board.see(view, 1, 0)
-    sharp = abs(right - left) / grey.width * board.width_of(photo) >= SHARP
-    ink = board.colors(photo, view, grey, rows)
-    marks = [board.marks(ink.box(*divmod(i, board.COLUMNS))) for i in range(board.COLUMNS * rows)]
-    boxes = []
-    for picture, mark, boxed in zip(board.cut(photo, view, grey, rows), marks, board.drawn([m.frame for m in marks]), strict=True):
-        number, lines = _ask(DAY_PROMPT, picture, _day)
-        boxes.append(Box(number, lines, boxed, bool(lines) and mark.on_the_line))
+    if not photo.is_file():
+        raise Unclear(f"there is no file {photo}")
+    with tempfile.TemporaryDirectory(prefix="hearthbeat-") as folder:       # ffmpeg reads more into a name like 10:30.jpg
+        photo = Path(shutil.copyfile(photo, Path(folder) / f"photo{photo.suffix.lower()}"))
+        grey = board.open_grey(photo)
+        view, rows = board.find(grey)
+        (left, _), (right, _) = board.see(view, 0, 0), board.see(view, 1, 0)
+        sharp = abs(right - left) / grey.width * board.width_of(photo, grey) >= SHARP
+        ink = board.colors(photo, view, grey, rows)
+        pictures = board.cut(photo, view, grey, rows)
+    marks = [board.marks(ink.box(*divmod(i, board.COLUMNS))) for i in range(len(pictures))]
+    boxes: list[Box] = []
+    for picture, mark, boxed in zip(pictures, marks, board.drawn([m.frame for m in marks]), strict=True):
+        answer = _ask(DAY_PROMPT, picture, _day)
+        number, lines = answer or ("", ())
+        boxes.append(Box(number, lines, boxed, mark.on_the_line, unread=answer is None))
+        if sum(b.unread for b in boxes) > 5:
+            raise Unclear("the model at home gives no answers that I can use")
         if len(boxes) % board.COLUMNS == 0:
-            show(f"[wall] read {len(boxes)} of {board.COLUMNS * rows} days")
+            show(f"[wall] read {len(boxes)} of {len(pictures)} days")
     return boxes, sharp
 
 
@@ -272,23 +379,38 @@ def on_the_calendar(first: date, last: date) -> list[tuple[str, str, str | None]
     return out
 
 
-def _key(row: dict[str, Any]) -> tuple[str, str]:
-    return row["day"], _plain(row["written"])
+def _same(one: str, other: str) -> bool:
+    """The same thing on the wall, also if the model read a letter differently this time. Never with other numbers."""
+    if one[:10] != other[:10]:
+        return False
+    a, b = _plain(one[10:]), _plain(other[10:])
+    return a == b or bool(a and b) and re.findall(r"\d+", a) == re.findall(r"\d+", b) and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
 
 
-def compare(rows: list[dict[str, Any]], before: list[dict[str, Any]], first: date, last: date) -> dict[str, list]:
-    """Against the last reading that a person checked, for the days that both show."""
-    old = Counter(_key(r) for r in before)
-    now = Counter(_key(r) for r in rows)
-    return {"new": [r for r in rows if not old[_key(r)]],
-            "gone": [r for r in before if first.isoformat() <= r["day"] <= last.isoformat() and not now[_key(r)]]}
+def compare(found: list[Entry | Ask], checked: list[dict[str, Any]], month: date) -> dict[str, list]:
+    """Against what a person checked earlier. What was answered or left out then is not brought up again."""
+    out: dict[str, list] = {"new": [], "ask": [], "gone": [], "known": []}
+    seen = []
+    for thing in found:
+        old = next((r for exact in (True, False) for r in checked if r.get("on_wall") and r not in seen
+                    and (r["on_wall"] == thing.on_wall if exact else _same(r["on_wall"], thing.on_wall))), None)
+        if old:
+            seen.append(old)
+            if not old.get("skip"):
+                out["known"].append(old)
+        else:
+            out["new" if isinstance(thing, Entry) else "ask"].append(thing.row())
+    # Only against the same board: the one for next month also has some of these days, but not what is written there.
+    out["gone"] = [r for r in checked if r.get("on_wall") and not r.get("skip") and r.get("board") == f"{month:%Y-%m}" and r not in seen]
+    return out
 
 
-def _write(name: str, data: Any) -> Path:
+def _write(name: str, data: Any, note: str = "") -> Path:
     config.WALL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = config.WALL_DIR / name
     tmp = path.with_suffix(".tmp")
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(note)
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, width=120)
     os.replace(tmp, path)
     return path
@@ -301,71 +423,113 @@ def _load(name: str) -> dict[str, Any]:
         return {}
 
 
+def _keep_unfinished() -> None:
+    """A person may have worked on the last reading, and not added it yet."""
+    path, reading = config.WALL_DIR / "reading.yaml", _load("reading.yaml")
+    if reading and (reading.get("new") or reading != _load("as_read.yaml")):
+        kept = path.with_name(f"reading-{datetime.now():%Y%m%d-%H%M%S}.yaml")
+        os.replace(path, kept)
+        print(f"[wall] the last reading was not added yet. It is kept as {kept.name}")
+
+
+HOW_TO = """# Look at everything under "new" and correct it. Take out what is wrong: it does not come back.
+# Under "ask", fill in what is empty. What you leave empty is asked again, and what you take out is not.
+# Take out of "gone" what is still on the wall. Then: python -m house.wall_calendar --add
+"""
+
+
 def read(photo: Path, today: date | None = None) -> dict[str, Any]:
     """Writes the reading for a person to check. Nothing is added here."""
     rules = load_rules()
     boxes, sharp = look(photo)
-    before = _load("checked.yaml").get("entries") or []
-    first, entries, questions = interpret(boxes, today or datetime.now(_tz()).date(), rules, before)
+    first, found, notes = interpret(boxes, today or datetime.now(_tz()).date(), rules)
     if not sharp:
-        questions.append("The photo is small. Is every box around a number in the list? A closer photo shows them better.")
-    last = first + timedelta(days=len(boxes) - 1)
-    rows = [e.row() for e in entries]
-    change = compare(rows, before, first, last)
-    reading = {"first": first.isoformat(), "last": last.isoformat(), "questions": questions, **change, "entries": rows}
-    path = _write("reading.yaml", reading)
-    print(f"[wall] {first:%B} {first.day} to {last:%B} {last.day}: {len(rows)} entries, {len(change['new'])} new, "
-          f"{len(change['gone'])} gone, {len(questions)} questions")
+        notes.append("The photo is small. Is every box around a number in the list? A closer photo shows them better.")
+    last, month = first + timedelta(days=len(boxes) - 1), main_month(first, len(boxes))
+    _keep_unfinished()
+    reading = {"board": f"{month:%Y-%m}", "first": first.isoformat(), "last": last.isoformat(), "notes": notes,
+               **compare(found, _load("checked.yaml").get("entries") or [], month)}
+    _write("as_read.yaml", reading)         # to know later what was changed by hand
+    path = _write("reading.yaml", reading, HOW_TO)
+    print(f"[wall] {first:%B} {first.day} to {last:%B} {last.day}: " + ", ".join(
+        f"{len(reading[k])} {name}" for k, name in (("new", "new"), ("ask", "questions"), ("gone", "gone"), ("known", "known already"))))
+    for note in notes:
+        print(f"[wall] {note}")
     print(f"[wall] look at {path} and correct it there. Nothing was added yet")
     return reading
 
 
-def _by_hand(row: dict[str, Any]) -> dict[str, Any]:
-    """An entry that a person may have written. YAML takes 14:00 for a number, and a day for a date."""
+def _by_hand(row: Any) -> dict[str, Any] | None:
+    """An entry that a person may have written. None: a question that is still open. YAML takes 14:00 for a number."""
     try:
-        out = {**row, "day": date.fromisoformat(str(row["day"])).isoformat(), "title": str(row["title"]), "written": str(row.get("written") or row["title"])}
+        if "question" in row and any(k in row and row[k] in (None, "") for k in ("day", "title", "from")):
+            return None
+        out = {"day": date.fromisoformat(str(row["day"])).isoformat(), "title": " ".join(str(row["title"] or "").split())}
+        if not out["title"]:
+            raise ValueError("no title")
         for k in ("from", "to"):
-            if out.get(k) is not None:
-                at = f"{out[k] // 60:02}:{out[k] % 60:02}" if isinstance(out[k], int) else str(out[k])
-                out[k] = f"{time.fromisoformat(at):%H:%M}"
-        return out
+            if (at := row.get(k)) is not None:
+                if isinstance(at, int) and not 60 <= at < 1440:
+                    raise ValueError("not a time")
+                out[k] = f"{time.fromisoformat(f'{at // 60:02}:{at % 60:02}' if isinstance(at, int) else str(at)):%H:%M}"
+        if "to" in out and out["to"] == out.get("from", out["to"]):
+            raise ValueError("no start, or an end that is the start")
+        return {**out, **({"on_wall": str(row["on_wall"])} if row.get("on_wall") else {})}
     except (KeyError, ValueError, TypeError, AttributeError) as e:
         raise Unclear(f"an entry in reading.yaml has the wrong form: {row}. Nothing was added") from e
 
 
-def add() -> tuple[int, int]:
-    """(added, already there). Only what the checked file says is new, and only once."""
-    reading = _load("reading.yaml")
+def add() -> tuple[int, int, list[dict[str, Any]]]:
+    """(added, already there, gone). Only what the checked file says is new, and only once."""
+    try:
+        reading, as_read = _load("reading.yaml"), _load("as_read.yaml")
+    except yaml.YAMLError as e:
+        raise Unclear(f"reading.yaml can't be read any more, look at {str(getattr(e, 'problem_mark', '')).strip()}. "
+                      "A title with a colon needs quotes. Nothing was added") from e
     if not reading:
         raise Unclear("there is no reading to add")
-    first, last = date.fromisoformat(reading["first"]), date.fromisoformat(reading["last"])
-    # The person may have changed the list, so what is new is worked out again.
-    rows = [_by_hand(r) for r in reading.get("entries") or []]
-    before = _load("checked.yaml").get("entries") or []
-    there, tz = on_the_calendar(first, last), _tz()
-    outside = [r for r in before if not first.isoformat() <= r["day"] <= last.isoformat()]
-    done = [r for r in before if r not in outside and _key(r) in {_key(x) for x in rows}]
+    rows = {k: [(r, _by_hand(r)) for r in reading.get(k) or []] for k in ("new", "ask")}       # all of it, before the first is added
+    ready = [new for k in rows for _, new in rows[k] if new]
+    still_open = [r for r, new in rows["ask"] if not new]
+    left = {r.get("on_wall") for k in ("new", "ask") for r in reading.get(k) or []}
+    out = [{"on_wall": r["on_wall"], "skip": True} for k in ("new", "ask") for r in as_read.get(k) or [] if r["on_wall"] not in left]
+    gone = [r for r in reading.get("gone") or [] if isinstance(r, dict)]
+    done = [r for r in _load("checked.yaml").get("entries") or [] if r.get("on_wall") not in {g.get("on_wall") for g in gone}] + out
+
+    def remember() -> None:
+        if not config.SAVE_ONLY:
+            _write("checked.yaml", {"entries": done})
     added = already = 0
-    for r in compare(rows, before, first, last)["new"]:
+    if ready:
+        days = [date.fromisoformat(r["day"]) for r in ready]
+        there, tz = on_the_calendar(min(days), max(days)), _tz()
+    for r in ready:
         day, start = date.fromisoformat(r["day"]), r.get("from")
+        if any(r.get("on_wall") and r["on_wall"] == d.get("on_wall") for d in done):
+            continue                        # added before a break
         if (r["day"], _plain(r["title"]), start) in there:
             already += 1
         else:
             if start:
                 begin = datetime.combine(day, time.fromisoformat(start), tz)
                 end = datetime.combine(day, time.fromisoformat(r["to"]), tz) if r.get("to") else begin + timedelta(hours=1)
+                if end <= begin:
+                    end = datetime.combine(day + timedelta(days=1), end.time(), tz)
                 when = {"start_date_time": begin.isoformat(), "end_date_time": end.isoformat()}
             else:
                 when = {"start_date": day.isoformat(), "end_date": (day + timedelta(days=1)).isoformat()}
             ha.call_service("calendar", "create_event", {
                 "entity_id": config.WALL_CALENDAR_ENTITY, "summary": r["title"], "description": "From the calendar on the wall", **when})
             added += 1
-        done.append(r)
-        if not config.SAVE_ONLY:                    # after each one, so that a break in the middle adds nothing twice
-            _write("checked.yaml", {"entries": [*outside, *done]})
+            there.append((r["day"], _plain(r["title"]), start))
+        done.append({**r, "board": reading.get("board")})
+        remember()                          # after each one, so that a break in the middle adds nothing twice
+    remember()
     if not config.SAVE_ONLY:
-        _write("checked.yaml", {"entries": [*outside, *done]})
-    return added, already
+        rest = {**reading, "new": [], "ask": still_open, "gone": [], "known": [*(reading.get("known") or []), *ready]}
+        _write("as_read.yaml", rest)
+        _write("reading.yaml", rest, HOW_TO)
+    return added, already, gone
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -379,11 +543,13 @@ def main(argv: list[str] | None = None) -> None:
         if args.photo:
             read(args.photo)
             return
-        added, already = add()
+        added, already, gone = add()
         print(f"[wall] added {added}, {already} were there already")
-        for r in _load("reading.yaml").get("gone") or []:
+        for r in gone:
             print(f"[wall] no longer on the wall, please delete it yourself: {r['day']} {r['title']}")
-    except (Unclear, board.NoTable) as e:
+    except httpx.HTTPError as e:
+        sys.exit(f"[wall] the model at home or Home Assistant did not answer ({type(e).__name__}). What was added is remembered, so try again")
+    except (RuntimeError, ValueError, OSError, yaml.YAMLError) as e:
         sys.exit(f"[wall] {e}")
 
 

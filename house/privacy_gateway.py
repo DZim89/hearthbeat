@@ -124,12 +124,12 @@ class NotReachable(RuntimeError):
     """The local model's machine was not found, or is not in this house. Nothing was asked."""
 
 
-def _at_home(url: str) -> dict[str, Any]:
+def _at_home(url: str, always: bool = False) -> dict[str, Any]:
     """Where to send a prompt. Raises for an address outside the house, and then nothing is sent or uploaded.
     A name is looked up once and the prompt goes to that very address, so the answer cannot change in between."""
     import httpx
 
-    if config.MODEL_MAY_BE_OUTSIDE:
+    if config.MODEL_MAY_BE_OUTSIDE and not always:
         return {"url": url}
     there = httpx.URL(url)
     try:
@@ -150,7 +150,7 @@ def ollama_generate(prompt: str, max_tokens: int = 512, picture: bytes | None = 
     import httpx
 
     r = httpx.post(
-        **_at_home(f"{config.OLLAMA_BASE}/api/generate"),
+        **_at_home(f"{config.OLLAMA_BASE}/api/generate", always=picture is not None),     # a photo of the home never leaves it
         json={
             "model": model or config.GEMMA_MODEL,
             # A picture model that thinks first would use up max_tokens before it answers.
