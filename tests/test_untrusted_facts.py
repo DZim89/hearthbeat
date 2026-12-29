@@ -113,10 +113,17 @@ def test_the_run_date_comes_from_the_run_itself(monkeypatch):
 
 
 def test_unscreened_mail_does_not_crowd_out_screened_mail(monkeypatch):
-    rows = [{"subject": "new", "received_at": NOW}] * 6 + [{"subject": "ok", "screen": {"version": 1}}] * 7
+    rows = [{"subject": "new", "received_at": NOW}] * 6 + [{"subject": "ok", "screen": {"version": 1}}] * 14
     _serve(monkeypatch, rows)
     out = tools.read_school_mail()
-    assert [m["subject"] for m in out["messages"]] == ["ok"] * 5 and out["unscreened"] == 6
+    assert [m["subject"] for m in out["messages"]] == ["ok"] * 12 and out["unscreened"] == 6
+
+
+def test_an_evening_mail_does_not_look_like_the_next_day(monkeypatch):
+    noon, evening = datetime(2027, 3, 2, 20, tzinfo=timezone.utc), datetime(2027, 3, 3, 3, tzinfo=timezone.utc)
+    _serve(monkeypatch, [{"subject": "a", "received_at": at, "screen": {"version": 1}} for at in (noon, evening)] + [{"subject": "b", "screen": {"version": 1}}])
+    got = [m.get("received_at") for m in tools.read_school_mail()["messages"]]
+    assert got == ["Tuesday 2027-03-02 12:00 -0800", "Tuesday 2027-03-02 19:00 -0800", None]
 
 
 class _Watcher(BaseLlm):

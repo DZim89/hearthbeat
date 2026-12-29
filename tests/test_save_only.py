@@ -242,11 +242,13 @@ def test_only_these_files_can_open_a_connection():
             elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "httpx":
                 if not (node.attr.endswith(("Error", "Timeout")) or node.attr in ("Response", "UnsupportedProtocol", "URL")):
                     httpx_calls.add((path.name, node.attr))
-    assert httpx_calls == {("ha.py", "get"), ("ha.py", "post"), ("privacy_gateway.py", "post")}
+    assert httpx_calls == {("ha.py", "get"), ("ha.py", "post"), ("privacy_gateway.py", "post"),
+                           ("mailboxes.py", "get"), ("mailboxes.py", "post")}     # its own test says where they go
     assert imports == {
-        *((name, "httpx") for name in ("ha.py", "privacy_gateway.py")),
+        *((name, "httpx") for name in ("ha.py", "privacy_gateway.py", "mailboxes.py")),
+        ("mailboxes.py", "urllib.parse"), ("mailboxes.py", "http.server"),      # the second: for one answer while signing in
         ("privacy_gateway.py", "socket"),                                                           # to look a name up
-        *((name, "httpx") for name in ("action_poller.py", "ahead.py", "look.py", "todo.py")),      # its errors only
+        *((name, "httpx") for name in ("action_poller.py", "ahead.py", "family.py", "look.py", "todo.py")),     # its errors only
         *((name, "google.cloud") for name in ("action_poller.py", "email_ingest.py", "snapshot_mirror.py")),
         *(("privacy_gateway.py", f"google.adk.{m}") for m in ("agents", "models.lite_llm", "tools")),
     }

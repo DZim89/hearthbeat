@@ -64,6 +64,8 @@ def main() -> dict[str, str]:
         except scrub.ScrubLeakError as e:
             wrong_list = f"In real use: {e}. "
         return (f"{len(snap['entities'])} entities, {len(snap['calendar'])} calendar events. "
+                + (f"{snap['calendars_unread']} further calendars were not read, or only in part. "
+                   if snap.get("calendars_unread") else "")
                 + (f"{strangers} people are not on the token map, or only partly, so nothing would be uploaded. "
                    if strangers else "")
                 + wrong_list

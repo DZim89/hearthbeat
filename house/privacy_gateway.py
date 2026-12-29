@@ -119,6 +119,10 @@ def _parse_spans(raw: str) -> list[str]:
     return out
 
 
+class NotReachable(RuntimeError):
+    """The local model's machine was not found, or is not in this house. Nothing was asked."""
+
+
 def _at_home(url: str) -> dict[str, Any]:
     """Where to send a prompt. Raises for an address outside the house, and then nothing is sent or uploaded.
     A name is looked up once and the prompt goes to that very address, so the answer cannot change in between."""
@@ -130,12 +134,12 @@ def _at_home(url: str) -> dict[str, Any]:
     try:
         found = {a[4][0] for a in socket.getaddrinfo(there.host, there.port, type=socket.SOCK_STREAM)} if there.host else set()
     except (OSError, UnicodeError) as e:
-        raise RuntimeError("the name of the local model's machine could not be looked up") from e
+        raise NotReachable("the name of the local model's machine could not be looked up") from e
     if not found or not all(config.is_at_home(address) for address in found):
-        raise RuntimeError("the address of the local model is not in this house (OLLAMA_BASE, QWEN_BASE)")
+        raise NotReachable("the address of the local model is not in this house (OLLAMA_BASE, QWEN_BASE)")
     if there.scheme == "https" and not config.is_at_home(there.host):
         # Its certificate is for the name, so the name would have to be looked up a second time.
-        raise RuntimeError("with https, the local model needs a number as its address, not a name (OLLAMA_BASE, QWEN_BASE)")
+        raise NotReachable("with https, the local model needs a number as its address, not a name (OLLAMA_BASE, QWEN_BASE)")
     address = min(found, key=lambda a: (":" in a, a))       # IPv4 first: many local models listen only there
     return {"url": str(there.copy_with(host=address)), "headers": {"Host": there.netloc.decode()}}
 

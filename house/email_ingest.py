@@ -8,7 +8,9 @@ map cannot know (a teacher's name, a phone number)."""
 from __future__ import annotations
 
 import hashlib
+import re
 import time
+from datetime import datetime, timedelta, timezone
 from email import policy as email_policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -44,6 +46,15 @@ def _doc_id(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
+def _arrived(path: Path) -> datetime | None:
+    """house/mailboxes.py puts the time that the mail service gave into the name of the file. What the
+    mail itself says about its date is not used. None for a file that a person put here."""
+    named = re.fullmatch(r"mail-[0-9a-f]{24}-(\d{9,10})\.eml", path.name)
+    at = datetime.fromtimestamp(int(named[1]), timezone.utc) if named else None
+    now = datetime.now(timezone.utc)
+    return at if at and now - timedelta(days=30) < at <= now else None
+
+
 def ingest_file(path: Path) -> None:
     config.refuse_save_only()
     raw = path.read_bytes()
@@ -70,7 +81,7 @@ def ingest_file(path: Path) -> None:
         {
             "subject": scrub_subject.text,
             "body": scrub_body.text + screened.note,
-            "received_at": firestore.SERVER_TIMESTAMP,
+            "received_at": _arrived(path) or firestore.SERVER_TIMESTAMP,
             "screen": {"version": mail_guard.GUARD_VERSION, "tier": screened.tier},
             "scrub_meta": {
                 "map_hits": map_hits,

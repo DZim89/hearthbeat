@@ -12,9 +12,13 @@ from typing import Any
 
 from google.cloud import firestore
 
+from app import untrusted
 from app.policy import load_policy
 from app.stores import HOME_DOC, db
-from house import ahead, config, events, ha, outbox, scrub, todo
+from house import ahead, config, events, family, ha, mailboxes, outbox, scrub, todo
+
+
+_ADDRESS = re.compile(r"[^\s@]+@[^\s@]+")
 
 
 def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
@@ -42,23 +46,100 @@ def _keep_all(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_FURTHER = "from_a_further_calendar"
+_UNSAFE = "An entry that looks unsafe was left out. A person should look at the calendar."
+_about_family: dict[tuple[str, family.Rules], bool] = {}     # by the text of an entry, so that the local model is asked once
+
+
+def _is_family(event: dict[str, Any], rules: family.Rules) -> bool:
+    """For a calendar that also holds other things. Raises if the local model gives no answer."""
+    text = "\n".join(str(event.get(k) or "") for k in ("summary", "location", "description")).strip()
+    if (text, rules) not in _about_family:
+        if len(_about_family) > 2000:
+            _about_family.clear()
+        _about_family[text, rules] = bool(family.why_kept(text, rules))
+    return _about_family[text, rules]
+
+
+def _more_events(now: datetime, private: set[str], known: set[str], tmap: scrub.TokenMap) -> tuple[list[dict[str, Any]], set[str]]:
+    """(events, the calendars that were not read, or only partly) of the calendars in the sources
+    file besides the main one. Each by itself, so that one that fails does not stop the morning."""
+    try:
+        sources = mailboxes.load(tmap)
+    except Exception as e:  # noqa: BLE001
+        print(f"[mirror] the sources file could not be read: {type(e).__name__}")
+        return [], {"the sources file"}
+    out, unread = [], set()
+    for entity, only_family in sources.calendars:
+        if entity == config.CALENDAR_ENTITY:
+            continue
+        if entity in private:       # also a school calendar, or the ahead file cannot be read
+            print("[mirror] a further calendar stays in the house, because of the ahead file")
+            unread.add(entity)
+            continue
+        if entity not in known:     # Home Assistant can answer with an empty list for it
+            print("[mirror] a further calendar is not in Home Assistant")
+            unread.add(entity)
+            continue
+        try:
+            found = ha.get_calendar_events(entity, now.isoformat(), (now + timedelta(hours=48)).isoformat())
+        except Exception as e:  # noqa: BLE001
+            print(f"[mirror] a further calendar was not read: {type(e).__name__}")
+            unread.add(entity)
+            continue
+        for ev in found:
+            try:
+                if only_family and not _is_family(ev, sources.rules):
+                    continue
+            except Exception as e:  # noqa: BLE001
+                print(f"[mirror] an entry could not be sorted, so it is left out: {type(e).__name__}")
+                unread.add(entity)
+                continue
+            # What else is written in a mixed calendar stays here.
+            out.append({**ev, "description": "" if only_family else ev.get("description"), _FURTHER: entity})
+    return out, unread
+
+
+def _without_doubles(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same entry often stands in two calendars. Two alike in one calendar are two entries."""
+    def when(ev: dict[str, Any], end: str) -> str:
+        at = ev.get(end) or {}
+        try:
+            return str(datetime.fromisoformat(at["dateTime"]).astimezone(timezone.utc))
+        except (KeyError, ValueError, TypeError):
+            return str(at)
+    kept, first = [], {}
+    for ev in found:
+        key = " ".join(str(ev.get("summary", "")).lower().split()), when(ev, "start"), when(ev, "end")
+        if first.setdefault(key, ev.get(_FURTHER)) == ev.get(_FURTHER):
+            kept.append(ev)
+    return kept
+
+
 def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     tmap = scrub.load_map(config.TOKEN_MAP_PATH)
     states = ha.get_states()
     private = ahead.stays_home([str(s.get("entity_id", "")) for s in states])
+    # The id and name of a calendar can be an email address or a person. Only the main one is mirrored as a device.
+    hidden = private | {str(s.get("entity_id", "")) for s in states
+                        if str(s.get("entity_id", "")).startswith("calendar.") and s["entity_id"] != config.CALENDAR_ENTITY}
 
     entities: dict[str, Any] = {}
     presence: dict[str, str] = {}
     energy: dict[str, Any] = {}
     for s in states:
         eid = s.get("entity_id", "")
-        if eid in private or not _interesting(eid, tmap):
+        if eid in hidden or not _interesting(eid, tmap):
             continue
         attrs = s.get("attributes", {}) or {}
         slim = {
             "state": s.get("state"),
-            "friendly_name": scrub.scrub_label(str(attrs.get("friendly_name") or ""), tmap),
+            # A calendar is often called after the address of its account.
+            "friendly_name": scrub.scrub_label(_ADDRESS.sub("", str(attrs.get("friendly_name") or "")).strip(), tmap),
         }
+        if eid == config.CALENDAR_ENTITY:
+            # The only name for it that the cloud knows (config/policy.yaml). Its own can be an address.
+            eid, slim["friendly_name"] = "calendar.hearthbeat_family", "Family calendar"
         if eid.startswith(("person.", "device_tracker.")):
             slim["state"] = _where(s.get("state"))
         for extra in ("media_title", "media_content_type", "source"):
@@ -94,17 +175,37 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     # that a calendar which is only slow to start does not look like a day without plans.
     skip = config.CALENDAR_ENTITY in private or (
         not needs_calendar and config.CALENDAR_ENTITY not in {s.get("entity_id") for s in states})
-    calendar = [
-        {
-            "summary": _free_text(ev.get("summary", "")),
-            "start": str((ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date", "")),
-            "end": str((ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date", "")),
-            "description": _start_of(ev.get("description") or ""),
-        }
-        for ev in ([] if skip else ha.get_calendar_events(
-            config.CALENDAR_ENTITY, now.isoformat(), (now + timedelta(hours=48)).isoformat()
-        ))
-    ]
+    found = [] if skip else ha.get_calendar_events(
+        config.CALENDAR_ENTITY, now.isoformat(), (now + timedelta(hours=48)).isoformat())
+    more, unread = _more_events(now, private, {str(s.get("entity_id", "")) for s in states}, tmap)
+
+    def _title(ev: dict[str, Any]) -> str:
+        """Anybody can send an invitation, and it can stand in the calendar unasked."""
+        title = str(ev.get("summary") or "")
+        return _UNSAFE if untrusted.scan(title) or untrusted.has_link(title) else _free_text(title)
+
+    def _notes(ev: dict[str, Any]) -> str:
+        written = str(ev.get("description") or "")
+        seen = untrusted.canonicalize(written)[0]
+        if seen != untrusted.canonicalize(written, gap=" ")[0]:
+            return ""                   # something invisible between two letters could hide a name
+        notes = untrusted.strip_links(seen)
+        return "" if untrusted.scan(written) or untrusted.has_link(notes) else _start_of(notes)
+
+    calendar = []
+    for ev in _without_doubles([*found, *more]):
+        try:
+            calendar.append({
+                "summary": _title(ev),
+                "start": str((ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date", "")),
+                "end": str((ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date", "")),
+                "description": _notes(ev),
+            })
+        except Exception as e:  # noqa: BLE001
+            if not ev.get(_FURTHER):
+                raise               # the main calendar is all or nothing, as before
+            print(f"[mirror] an entry of a further calendar is left out: {type(e).__name__}")
+            unread.add(ev[_FURTHER])
     if config.CALENDAR_ENTITY in private:
         print("[mirror] the family calendar is also listed as a school calendar, so its events stay in the house")
 
@@ -113,6 +214,7 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
         "presence": presence,
         "energy": energy,
         "calendar": calendar,
+        **({"calendars_unread": len(unread)} if unread else {}),
     }
     if todo.is_on():
         try:        # checked by itself, so that one bad item cannot hold back the rest

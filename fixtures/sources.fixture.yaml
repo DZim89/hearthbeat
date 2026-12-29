@@ -1,0 +1,21 @@
+# An example with an invented family. The real file is config/sources.local.yaml on the
+# house machine. It is gitignored. Leave out any part that you do not want.
+# See docs/FAMILY_SOURCES.md.
+
+# Accounts that are read, and only read. The names are your own and stand in messages to you.
+mailboxes:
+  home: { kind: google, address: alex@gmail.example }
+  work: { kind: google, address: alex@hartwell-repairs.example, strict: true }   # mostly not about the family
+  old:  { kind: microsoft, address: alex@hotmail.example }
+  other: { kind: microsoft, address: alex@outlook.example }
+
+# Mail from here is always about the family: a whole domain, or one address.
+family_senders: [maplewood.example, coach.lee@riverside-soccer.example]
+# And mail from here never is.
+never_senders: [deals@shop.example]
+
+# Calendars that Home Assistant already has. The one that Hearthbeat writes to is CALENDAR_ENTITY,
+# and it is always read. With only_family, everything that is not about the family is left out.
+calendars:
+  calendar.hartwell_family: {}
+  calendar.alex: { only_family: true }

@@ -212,5 +212,6 @@ credentials*.json
 config/token_map.local.json
 config/members.local.yaml
 config/ahead.local.yaml
+config/sources.local.yaml
 house/.env
 data/
