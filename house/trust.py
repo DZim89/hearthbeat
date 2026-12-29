@@ -129,7 +129,7 @@ def mark_sending(action_id: str, action: dict[str, Any], policy: Policy, now: da
         raise ValueError("no longer allowed")       # another poller may have been first
     row.update(
         last_sent=today, last_id=action_id,
-        report={"message": str(action["message"])[:500], "sure": False})
+        report={"message": str(action["message"]), "sure": False})
     _save(data)
 
 
@@ -166,7 +166,8 @@ def reported(kind: str) -> None:
 @_locked()
 def record(slip: dict[str, Any], approved: bool, policy: Policy, now: datetime) -> str | None:
     """Count a tap on the lead's phone. Returns the kind to offer trust for, the
-    first time enough approvals came in a row. A denial starts the count over."""
+    first time enough approvals came in a row, at most one counted a day, so that
+    one busy morning is not enough. A denial starts the count over."""
     kind = kind_of(slip.get("action_type"), slip.get("target"))
     if not _can_earn(kind, policy):
         return None
@@ -174,7 +175,11 @@ def record(slip: dict[str, Any], approved: bool, policy: Policy, now: datetime) 
     row = data.setdefault(kind, {"state": "asking", "in_a_row": 0})
     if row["state"] == "trusted" and now.astimezone(policy.tz).date() >= _until(row):
         row.update(state="asking", in_a_row=0)      # it ran out, so it is earned anew
-    row["in_a_row"] = int(row["in_a_row"]) + 1 if approved else 0
+    today = now.astimezone(policy.tz).date().isoformat()
+    if not approved:
+        row["in_a_row"] = 0
+    elif (row.get("last_yes") or "") < today:
+        row.update(in_a_row=int(row["in_a_row"]) + 1, last_yes=today)
     offer = row["state"] == "asking" and row["in_a_row"] >= int(_rules(policy)["approvals_in_a_row"])
     if offer:
         row["state"] = "offered"                    # saved before it is sent: asked once at most
@@ -195,7 +200,7 @@ def offer_message(kind: str, policy: Policy) -> dict[str, Any]:
     rules, person = _rules(policy), kind.split(" ", 1)[1]
     return {
         "title": "hearthbeat · a question",
-        "message": f"You approved {rules['approvals_in_a_row']} messages to {person} in a row. Should I send "
+        "message": f"You approved messages to {person} on {rules['approvals_in_a_row']} days, with no denial in between. Should I send "
                    f"these without asking for the next {rules['lasts_days']} days? At most one a day, and I "
                    "tell you each time.",
         "data": {"actions": [

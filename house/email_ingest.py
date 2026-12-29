@@ -45,13 +45,14 @@ def _doc_id(raw: bytes) -> str:
 
 
 def ingest_file(path: Path) -> None:
+    config.refuse_save_only()
     raw = path.read_bytes()
     msg = BytesParser(policy=email_policy.default).parsebytes(raw)
     doc_id = _doc_id(raw)
 
     # Raises when no local model gives a usable verdict: the file stays put and
     # is retried, exactly like an unusable PII pass.
-    tmap = scrub.load_map(config.TOKEN_MAP_PATH)
+    tmap = scrub.load_map_for_upload(config.TOKEN_MAP_PATH)
     screened = mail_guard.screen(mail_guard.read_mail(msg), tmap)
     if screened.held:
         events.emit(
@@ -137,6 +138,7 @@ def ingest_waiting(retries: dict[str, tuple], now: float) -> None:
 
 
 def main() -> None:
+    config.refuse_save_only()
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     print(f"[ingest] watching {config.WATCH_DIR}")
     retries: dict[str, tuple] = {}

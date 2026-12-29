@@ -755,7 +755,8 @@ NOTICE = "3 school emails were held back. Please read them in your own inbox."
 
 
 def _brief(phone, message="m"):
-    phone.poller._execute("d1", {"action": {
+    today = phone.poller.datetime.now().astimezone()
+    phone.poller._execute(message, {"created_at": today, "action": {
         "action_type": "send_briefing", "entity": "[[P_DAD]]", "why": "w", "message": message,
     }}, None)
 
@@ -928,7 +929,7 @@ def test_an_unreadable_held_folder_does_not_stop_the_briefing(monkeypatch):
     monkeypatch.setattr(action_poller.ha, "call_service", lambda *a: sent.append(a[2]["message"]))
     monkeypatch.setattr(action_poller, "db", lambda: MagicMock())
     monkeypatch.setattr(action_poller.events, "emit", lambda *a, **k: None)
-    action_poller._execute("x", {"action": {
+    action_poller._execute("x", {"created_at": action_poller.datetime.now().astimezone(), "action": {
         "action_type": "send_briefing", "entity": "[[P_DAD]]", "why": "w", "message": "Good morning."}}, TMAP)
     assert sent == ["Good morning."]
 

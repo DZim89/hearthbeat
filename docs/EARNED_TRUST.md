@@ -1,21 +1,25 @@
 # Trust that is earned
 
 Added after the contest entry (tag `submission-2026-08-31`), as stage 3 of "What's
-next". Approving the same kind of message every day gets old. After five
-approvals in a row, Hearthbeat asks once whether it may send that kind by itself.
+next". Approving the same kind of message every day gets old. After approvals
+on five days, with no denial in between, Hearthbeat asks once whether it may send that kind by itself.
+
+**Switched off for now.** A message for Grandma reaches only the lead's phone, as a draft to forward, so
+"sent without asking" would not be true. `may_earn` in `config/policy.yaml` is empty until messages can reach
+the person themselves. The rest of this page is how it works once a kind is listed there.
 
 ## How it works
 
 1. A "kind" is one action to one person, like a message to Grandma. Only the kinds
    listed under `earned_trust` in `config/policy.yaml` can earn trust.
-2. Each approval on the lead's phone counts. One denial starts the count over.
+2. An approval on the lead's phone counts, at most one a day. One denial starts the count over.
 3. At five, the phone gets one question with two buttons.
    - **Yes, send them:** the house stops asking for 90 days.
    - **No, keep asking:** the house keeps asking, and never suggests it again.
    - No answer means no. The question is not repeated.
 4. Every message sent this way is reported to the lead with an **Ask me again**
    button, also when it is not certain that it went out. One tap ends the trust, and it is not suggested again.
-5. After 90 days it ends by itself. Five new approvals can earn it again.
+5. After 90 days it ends by itself. Approvals on five more days can earn it again.
 
 ## Even with trust, the house still asks when
 
@@ -50,5 +54,6 @@ memory, so restarting it while the house program is off loses them.
   machines would each keep their own trust and could clear each other's taps.
 - Decisions made in the web console do not count, up or down. The house only
   counts taps it saw itself.
-- A compromised cloud could still forge an ordinary approval, as before. It could
-  also blur which messages the five approvals were for, but not answer the question.
+- A compromised cloud cannot say yes for the lead: the house keeps each yes from the phone in a file of its
+  own and goes by that. A No, a new question or a day too late clears it. A yes on the web page is only the cloud's word, so the house asks on the phone anyway, unless
+  `ACCEPT_WEB_APPROVAL=1` is set there. The cloud could still blur which messages the five approvals were for, but not answer the question.

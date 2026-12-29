@@ -25,8 +25,11 @@ which tier did each pass — the demo stays honest.
 from __future__ import annotations
 
 import json
+import os
 import re
+import socket
 from dataclasses import dataclass
+from typing import Any
 
 from house import config, scrub
 
@@ -116,11 +119,32 @@ def _parse_spans(raw: str) -> list[str]:
     return out
 
 
+def _at_home(url: str) -> dict[str, Any]:
+    """Where to send a prompt. Raises for an address outside the house, and then nothing is sent or uploaded.
+    A name is looked up once and the prompt goes to that very address, so the answer cannot change in between."""
+    import httpx
+
+    if config.MODEL_MAY_BE_OUTSIDE:
+        return {"url": url}
+    there = httpx.URL(url)
+    try:
+        found = {a[4][0] for a in socket.getaddrinfo(there.host, there.port, type=socket.SOCK_STREAM)} if there.host else set()
+    except (OSError, UnicodeError) as e:
+        raise RuntimeError("the name of the local model's machine could not be looked up") from e
+    if not found or not all(config.is_at_home(address) for address in found):
+        raise RuntimeError("the address of the local model is not in this house (OLLAMA_BASE, QWEN_BASE)")
+    if there.scheme == "https" and not config.is_at_home(there.host):
+        # Its certificate is for the name, so the name would have to be looked up a second time.
+        raise RuntimeError("with https, the local model needs a number as its address, not a name (OLLAMA_BASE, QWEN_BASE)")
+    address = min(found, key=lambda a: (":" in a, a))       # IPv4 first: many local models listen only there
+    return {"url": str(there.copy_with(host=address)), "headers": {"Host": there.netloc.decode()}}
+
+
 def ollama_generate(prompt: str, max_tokens: int = 512) -> str:
     import httpx
 
     r = httpx.post(
-        f"{config.OLLAMA_BASE}/api/generate",
+        **_at_home(f"{config.OLLAMA_BASE}/api/generate"),
         json={
             "model": config.GEMMA_MODEL,
             "prompt": prompt,
@@ -133,6 +157,7 @@ def ollama_generate(prompt: str, max_tokens: int = 512) -> str:
             },
         },
         timeout=config.GATEWAY_TIMEOUT_S,
+        trust_env=False,                # a proxy could be outside
     )
     r.raise_for_status()
     data = r.json()
@@ -149,7 +174,7 @@ def qwen_chat(prompt: str, max_tokens: int = 512) -> str:
     import httpx
 
     r = httpx.post(
-        f"{config.QWEN_BASE}/chat/completions",
+        **_at_home(f"{config.QWEN_BASE}/chat/completions"),
         json={
             "model": config.QWEN_MODEL,
             "messages": [{"role": "user", "content": prompt}],
@@ -157,6 +182,7 @@ def qwen_chat(prompt: str, max_tokens: int = 512) -> str:
             "temperature": 0,
         },
         timeout=config.GATEWAY_TIMEOUT_S,
+        trust_env=False,                # a proxy could be outside
     )
     r.raise_for_status()
     choice = r.json()["choices"][0]
@@ -215,7 +241,8 @@ def detect_pii(text: str) -> tuple[list[str], str]:
 def deep_scrub_parts(*texts: str) -> list[ScrubResult]:
     """Scrubs the parts of one mail together: what the model finds in one part is
     taken out of all. It often misses a name that stands alone in a subject."""
-    tmap = scrub.load_map(config.TOKEN_MAP_PATH)
+    # With saving on nothing is uploaded, and house.look says what is wrong with the list.
+    tmap = (scrub.load_map if config.SAVE_ONLY else scrub.load_map_for_upload)(config.TOKEN_MAP_PATH)
     mapped = [scrub.apply_map(text, tmap) for text in texts]     # deterministic PRE
     detected = [detect_pii(text) for text, _ in mapped]           # local model, in-house
     everything = list(dict.fromkeys(s for spans, _ in detected for s in spans))
@@ -239,10 +266,14 @@ def make_pii_detector_agent():
     from google.adk.agents import Agent
     from google.adk.models.lite_llm import LiteLlm
 
+    base = _at_home(config.OLLAMA_BASE if config.PRIVACY_TIER == "gemma" else config.QWEN_BASE)["url"]
+    if not config.MODEL_MAY_BE_OUTSIDE and any(
+            value and name.lower() in ("http_proxy", "https_proxy", "all_proxy") for name, value in os.environ.items()):
+        raise RuntimeError("a proxy is set, and this way of asking the local model would go through it")
     if config.PRIVACY_TIER == "gemma":
-        model = LiteLlm(model=f"ollama_chat/{config.GEMMA_MODEL}", api_base=config.OLLAMA_BASE)
+        model = LiteLlm(model=f"ollama_chat/{config.GEMMA_MODEL}", api_base=base)
     else:
-        model = LiteLlm(model=f"openai/{config.QWEN_MODEL}", api_base=config.QWEN_BASE, api_key="local")
+        model = LiteLlm(model=f"openai/{config.QWEN_MODEL}", api_base=base, api_key="local")
     return Agent(name="pii_detector", model=model, instruction=DETECT_PROMPT)
 
 

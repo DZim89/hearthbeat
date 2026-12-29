@@ -1,7 +1,8 @@
 # Save only: look at the real house without touching it
 
 `SAVE_ONLY=1` in `house/.env` turns every message and every change into a line in a file.
-Home Assistant is still read. Nothing at home changes and no phone rings.
+Home Assistant is still read. Nothing at home changes and no phone rings. The two programs that upload
+to the cloud do not start while it is on.
 
 ## One look
 
@@ -34,7 +35,8 @@ something. `data/` is gitignored. The messages hold real names, so only your use
   items and whether the lead is home.
 - The [to-do list](DONE_AND_UNDO.md), if `TODO_ENTITY` is set.
 
-Titles from the calendar and from what is playing go to the local model, which is part of the house.
+Titles from the calendar and from what is playing go to the local model. Its address has to be in the house (this
+machine or a private address, also behind a name, or with https only as a number), unless `MODEL_MAY_BE_OUTSIDE=1` is set.
 
 ## Why nothing can get out
 
@@ -51,5 +53,4 @@ Titles from the calendar and from what is playing go to the local model, which i
   Assistant. With the switch off each one arrives. With it on none does, and the file holds the same messages in the
   same order. Another test fails if a new file in `house/` imports something that can open a connection.
 
-The switch is about Home Assistant. `house.snapshot_mirror` and `house.email_ingest`, when started by themselves, still
-write to the cloud, because that is all they do.
+`house.snapshot_mirror` and `house.email_ingest`, which only upload, do not start either while the switch is on.

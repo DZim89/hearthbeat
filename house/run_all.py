@@ -20,6 +20,7 @@ def main() -> None:
     config.refuse_save_only()
     config.WATCH_DIR.mkdir(parents=True, exist_ok=True)
     if config.SIMULATED:
+        config.OUTBOX_PATH.unlink(missing_ok=True)      # the same made-up day plays again
         # On every start, even if handled before: the emulator's database starts
         # empty each time while this folder's volume stays.
         for name in ("school_email.eml", "school_email_injected.eml"):

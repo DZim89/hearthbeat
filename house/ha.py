@@ -74,7 +74,10 @@ def call_service(domain: str, service: str, data: dict[str, Any]) -> Any:
         return []
     r = _request("POST", f"services/{domain}/{service}", 20, json=data)
     r.raise_for_status()
-    return r.json()
+    try:
+        return r.json()
+    except ValueError:                  # it is done, and an error here would have it done again
+        return []
 
 
 def install_automation(automation_id: str, automation: dict[str, Any]) -> Any:

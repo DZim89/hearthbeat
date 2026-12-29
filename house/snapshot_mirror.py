@@ -5,6 +5,7 @@ it has no path into the house."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,7 +14,7 @@ from google.cloud import firestore
 
 from app.policy import load_policy
 from app.stores import HOME_DOC, db
-from house import ahead, config, events, ha, scrub, todo
+from house import ahead, config, events, ha, outbox, scrub, todo
 
 
 def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
@@ -22,6 +23,23 @@ def _interesting(entity_id: str, tmap: scrub.TokenMap) -> bool:
     if any(entity_id == real for real, _ in tmap.entity_pairs()):
         return True
     return any(k in entity_id for k in config.ENERGY_KEYWORDS)
+
+
+def _where(state: Any) -> str:
+    """A person or a phone is home, away, or at a place with a name. The cloud never gets the name."""
+    state = str(state)
+    return state if state in ("home", "not_home", "unknown", "unavailable") else "elsewhere"
+
+
+def _keep_all(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Two ids can become the same one, like "sam_tv" and "sams_tv". Neither may push out the other."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        name, n = key, 2
+        while name in out:
+            name, n = f"{key}_{n}", n + 1
+        out[name] = value
+    return out
 
 
 def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
@@ -39,15 +57,17 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
         attrs = s.get("attributes", {}) or {}
         slim = {
             "state": s.get("state"),
-            "friendly_name": attrs.get("friendly_name", ""),
+            "friendly_name": scrub.scrub_label(str(attrs.get("friendly_name") or ""), tmap),
         }
+        if eid.startswith(("person.", "device_tracker.")):
+            slim["state"] = _where(s.get("state"))
         for extra in ("media_title", "media_content_type", "source"):
             if attrs.get(extra):
-                slim[extra] = attrs[extra]
+                slim[extra] = scrub.scrub_label(attrs[extra], tmap) if isinstance(attrs[extra], str) else attrs[extra]
         if eid.startswith("person."):
-            presence[eid] = str(s.get("state"))
+            presence[eid] = slim["state"]
         elif any(k in eid for k in config.ENERGY_KEYWORDS):
-            energy[eid] = s.get("state")
+            energy[eid] = slim["state"]
         else:
             entities[eid] = slim
 
@@ -59,6 +79,11 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     def _free_text(s: str) -> str:
         s = (s or "").strip()
         return deep_scrub(s).text if s else ""
+
+    def _start_of(s: str) -> str:
+        """Names go first and the cut comes after, so that no half name is left at the end. The
+        local model gets no more than it can read, which is far more than what is kept."""
+        return scrub.cut(_free_text(s[:2000]), 200)
 
     for slim in entities.values():
         if slim.get("media_title"):
@@ -74,7 +99,7 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
             "summary": _free_text(ev.get("summary", "")),
             "start": str((ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date", "")),
             "end": str((ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date", "")),
-            "description": _free_text((ev.get("description") or "")[:200]),
+            "description": _start_of(ev.get("description") or ""),
         }
         for ev in ([] if skip else ha.get_calendar_events(
             config.CALENDAR_ENTITY, now.isoformat(), (now + timedelta(hours=48)).isoformat()
@@ -111,13 +136,37 @@ def build_snapshot(needs_calendar: bool = True) -> dict[str, Any]:
     dumped = json.dumps(snapshot, ensure_ascii=False)
     scrubbed, hits = scrub.apply_map(dumped, tmap)
     scrub.assert_clean(scrubbed, tmap)
-    clean = json.loads(scrubbed)
+    clean = json.loads(scrubbed, object_pairs_hook=_keep_all)
     clean["map_hits"] = hits
     return clean
 
 
+def unknown_people(snap: dict[str, Any], tmap: scrub.TokenMap) -> int:
+    """People in Home Assistant whose id kept a name, or part of one, because the list does not know it."""
+    known = "|".join(re.escape(pseudonym) for _, pseudonym in tmap.entity_pairs())
+    return sum(not re.fullmatch(rf"({known})(_\d+)*", entity) and not re.fullmatch(r"person\.(\[\[[A-Z0-9_]+\]\]|[_\d])+", entity)
+               for entity in snap["presence"])
+
+
+_said = False
+
+
+def _say_once(strangers: int) -> None:
+    global _said
+    if not _said:
+        outbox.add_note(f"I've stopped updating the plan, because {strangers} of the people in Home Assistant "
+                        "are not on my name list, or only partly. Their names could leave the house. "
+                        "Please add their full names to the token map.")
+        _said = True
+
+
 def mirror_once() -> None:
+    config.refuse_save_only()
+    tmap = scrub.load_map_for_upload(config.TOKEN_MAP_PATH)
     snap = build_snapshot()
+    if strangers := unknown_people(snap, tmap):
+        _say_once(strangers)
+        raise scrub.ScrubLeakError(f"{strangers} people in Home Assistant are not on the name list, so nothing is uploaded")
     snap["updated_at"] = firestore.SERVER_TIMESTAMP
     db().document(HOME_DOC).set(snap)
     events.emit(
@@ -133,6 +182,7 @@ def mirror_once() -> None:
 
 
 def main() -> None:
+    config.refuse_save_only()
     while True:
         try:
             mirror_once()

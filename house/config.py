@@ -1,4 +1,4 @@
-"""Shared config for the house-side processes (DadsPC WSL / judge container).
+"""Shared config for the house-side processes (the house machine / the judge container).
 
 Secrets come from house/.env (gitignored) or, on the real house machine, fall
 back to the operator's local agent vault. NOTHING here ever reaches the repo
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-import socket
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -19,7 +19,6 @@ load_dotenv(REPO_ROOT / "house" / ".env")
 load_dotenv(REPO_ROOT / ".env")
 
 SIMULATED = os.environ.get("SIMULATED_HOME") == "1"
-HOSTNAME = socket.gethostname()
 
 
 def is_yes(value: str | None) -> bool:
@@ -59,6 +58,9 @@ TOKEN_MAP_PATH = Path(
     )
 )
 
+# Only the made-up family may go up with the made-up list (scrub.load_map_for_upload).
+MADE_UP_FAMILY = SIMULATED
+
 # Who is in the family and what role each has. Local only, like the token map.
 MEMBERS_PATH = Path(
     os.environ.get("MEMBERS_PATH")
@@ -79,6 +81,8 @@ AHEAD_PATH = Path(
     or (REPO_ROOT / "fixtures" / "ahead.fixture.yaml" if SIMULATED else REPO_ROOT / "config" / "ahead.local.yaml")
 )
 AHEAD_STATE_PATH = Path(os.environ.get("AHEAD_STATE_PATH", REPO_ROOT / "data" / "ahead.json"))
+# What was already sent, so that a lost connection does not send it twice (house/outbox.py).
+OUTBOX_PATH = Path(os.environ.get("OUTBOX_PATH", REPO_ROOT / "data" / "outbox.json"))
 POLLER_LOCK = REPO_ROOT / "data" / "poller.lock"
 PREVIEW_DIR = Path(os.environ.get("PREVIEW_DIR", REPO_ROOT / "data" / "briefing_previews"))
 
@@ -114,8 +118,28 @@ QWEN_MODEL = os.environ.get("QWEN_MODEL", "qwen2.5-7b")
 GATEWAY_TIMEOUT_S = int(os.environ.get("GATEWAY_TIMEOUT_S", "240"))
 
 
+# A yes on the web page is only the cloud's word for it. Off: the house still asks on the phone.
+ACCEPT_WEB_APPROVAL = os.environ.get("ACCEPT_WEB_APPROVAL") == "1"
+
+# Names and mail go to the local model before outside names are taken out, so it has to be in the house.
+MODEL_MAY_BE_OUTSIDE = os.environ.get("MODEL_MAY_BE_OUTSIDE") == "1"
+_HOME_NETWORKS = [ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16",
+    "100.64.0.0/10",                    # Tailscale
+    "::1/128", "fc00::/7", "fe80::/10")]
+
+
+def is_at_home(address: str) -> bool:
+    """An address, not a name: this machine or a home network."""
+    try:
+        ip = ip_address(address.partition("%")[0])
+    except ValueError:
+        return False
+    return any(ip in network for network in _HOME_NETWORKS)
+
+
 def refuse_save_only() -> None:
-    """The poller tells the cloud that a message is done. With SAVE_ONLY on nobody
-    got it, so in a real house it does not run at all."""
+    """The poller tells the cloud that a message is done. With SAVE_ONLY on nobody got it, and
+    the two programs that upload would send something. In a real house none of them run."""
     if SAVE_ONLY and not SIMULATED:
         raise SystemExit("SAVE_ONLY is on, so nothing would be sent. To look at the house: python -m house.look")
