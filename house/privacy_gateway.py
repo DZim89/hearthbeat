@@ -27,7 +27,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 from dataclasses import dataclass
+from typing import Any
 
 from house import config, scrub
 
@@ -117,20 +119,31 @@ def _parse_spans(raw: str) -> list[str]:
     return out
 
 
-def _at_home(url: str) -> str:
-    """Raises for an address outside the house, and then nothing is sent or uploaded."""
+def _at_home(url: str) -> dict[str, Any]:
+    """Where to send a prompt. Raises for an address outside the house, and then nothing is sent or uploaded.
+    A name is looked up once and the prompt goes to that very address, so the answer cannot change in between."""
     import httpx
 
-    if not (config.MODEL_MAY_BE_OUTSIDE or config.is_at_home(httpx.URL(url).host)):
+    if config.MODEL_MAY_BE_OUTSIDE:
+        return {"url": url}
+    there = httpx.URL(url)
+    try:
+        found = {a[4][0] for a in socket.getaddrinfo(there.host, there.port, type=socket.SOCK_STREAM)} if there.host else set()
+    except (OSError, UnicodeError) as e:
+        raise RuntimeError("the name of the local model's machine could not be looked up") from e
+    if not found or not all(config.is_at_home(address) for address in found):
         raise RuntimeError("the address of the local model is not in this house (OLLAMA_BASE, QWEN_BASE)")
-    return url
+    if there.scheme == "https":
+        return {"url": url}             # the certificate shows that it is the machine with that name
+    address = min(found, key=lambda a: (":" in a, a))       # IPv4 first: many local models listen only there
+    return {"url": str(there.copy_with(host=address)), "headers": {"Host": there.netloc.decode()}}
 
 
 def ollama_generate(prompt: str, max_tokens: int = 512) -> str:
     import httpx
 
     r = httpx.post(
-        _at_home(f"{config.OLLAMA_BASE}/api/generate"),
+        **_at_home(f"{config.OLLAMA_BASE}/api/generate"),
         json={
             "model": config.GEMMA_MODEL,
             "prompt": prompt,
@@ -160,7 +173,7 @@ def qwen_chat(prompt: str, max_tokens: int = 512) -> str:
     import httpx
 
     r = httpx.post(
-        _at_home(f"{config.QWEN_BASE}/chat/completions"),
+        **_at_home(f"{config.QWEN_BASE}/chat/completions"),
         json={
             "model": config.QWEN_MODEL,
             "messages": [{"role": "user", "content": prompt}],
@@ -252,7 +265,7 @@ def make_pii_detector_agent():
     from google.adk.agents import Agent
     from google.adk.models.lite_llm import LiteLlm
 
-    base = _at_home(config.OLLAMA_BASE if config.PRIVACY_TIER == "gemma" else config.QWEN_BASE)
+    base = _at_home(config.OLLAMA_BASE if config.PRIVACY_TIER == "gemma" else config.QWEN_BASE)["url"]
     if not config.MODEL_MAY_BE_OUTSIDE and any(
             value and name.lower() in ("http_proxy", "https_proxy", "all_proxy") for name, value in os.environ.items()):
         raise RuntimeError("a proxy is set, and this way of asking the local model would go through it")

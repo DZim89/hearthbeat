@@ -72,7 +72,8 @@ tokenized on the intended runtime path — the map is applied before AND after a
 local Gemma pass (`deep_scrub`, direct local HTTP, fail-closed parsing): the
 map handles what it knows, a local Gemma/Qwen tier scans for additional PII (a teacher's name in
 a school email), and `assert_clean` stops the upload if a listed name is still there, also inside an id. It can miss a
-name of two to four letters with other letters stuck to it in running text. Cloud-side,
+name of two to four letters with other letters stuck to it, also in an id like `sensor.samhome`, unless the map lists
+that id under `entity_ids`. Cloud-side,
 every instrumented outbound Gemini request is checked against the **configured
 protected-alias hash set** — a match blocks the call. BigQuery view
 `egress_violations_v` shows zero protected-alias matches for the filmed run

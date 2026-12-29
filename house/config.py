@@ -129,18 +129,13 @@ _HOME_NETWORKS = [ip_network(n) for n in (
     "::1/128", "fc00::/7", "fe80::/10")]
 
 
-def is_at_home(host: str) -> bool:
-    """By the name or address alone: this machine, a home network, or a name that only exists in one."""
-    host = host.strip("[]").rstrip(".").lower()
+def is_at_home(address: str) -> bool:
+    """An address, not a name: this machine or a home network."""
     try:
-        address = ip_address(host.partition("%")[0])
-        return any(address in network for network in _HOME_NETWORKS)
+        ip = ip_address(address.partition("%")[0])
     except ValueError:
-        pass
-    if "." in host:
-        return host.endswith((".lan", ".local", ".home", ".home.arpa", ".internal", ".localhost"))
-    # One word is a machine at home or a container. "134744072" and "0x8080808" are addresses in disguise.
-    return bool(host) and not host.isdigit() and not host.startswith("0x")
+        return False
+    return any(ip in network for network in _HOME_NETWORKS)
 
 
 def refuse_save_only() -> None:

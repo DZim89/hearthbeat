@@ -11,8 +11,19 @@ import pytest
 from app.policy import load_policy
 from house import action_poller, config, outbox, scrub
 
-TODAY = f"{datetime.now(load_policy(config.REPO_ROOT / 'config' / 'policy.yaml').tz):%Y-%m-%d}"
+NOW = datetime(2027, 3, 3, 12, 0, tzinfo=load_policy(config.REPO_ROOT / "config" / "policy.yaml").tz)
+TODAY = "2027-03-03"
 FIXTURE_MAP = Path(__file__).parent.parent / "fixtures" / "token_map.fixture.json"
+
+
+@pytest.fixture(autouse=True)
+def noon(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(action_poller, "datetime", Clock)
 
 
 class _FakeSnap:
@@ -181,8 +192,8 @@ def test_verified_slip_executes_with_rehydrated_tokens(poller_env):
     }
     fake_db.actions["act-4"] = dict(doc)
     fake_db.slips["act-4"] = {"status": "approved", "decided_via": "ha_mobile"}
-    outbox.asking("act-4", doc["action"], datetime.now().astimezone())
-    outbox.yes("act-4", datetime.now().astimezone())
+    outbox.asking("act-4", doc["action"], NOW)
+    outbox.yes("act-4", NOW)
 
     action_poller._execute("act-4", doc, tmap)
 

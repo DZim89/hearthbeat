@@ -111,17 +111,25 @@ def _what(action: dict) -> str:
     }.get(str(kind), str(kind or "something"))
 
 
-def _too_old(doc: dict, now: datetime) -> bool:
+def _own_time(action: dict, now: datetime) -> datetime | None:
+    if action.get("action_type") != "calendar_create_event":
+        return None
+    try:
+        start = datetime.fromisoformat(str(action.get("start_iso")))
+        start = start if start.tzinfo else start.replace(tzinfo=now.tzinfo)
+        start.timestamp()
+        return start
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _too_old(doc_id: str, doc: dict, now: datetime) -> bool:
     """A plan is for its own day. The machine may have been off for a week, and an approval can be
     tapped days later. Only an action with its own time, still ahead, may come late."""
-    action = _action_of(doc)
-    if action.get("action_type") == "calendar_create_event":
-        try:
-            start = datetime.fromisoformat(str(action.get("start_iso")))
-            if (start if start.tzinfo else start.replace(tzinfo=now.tzinfo)) > now:
-                return False
-        except ValueError:
-            pass
+    if (start := _own_time(_action_of(doc), now)) and start > now:
+        return False
+    if (asked := outbox.asked_on(doc_id)) and asked != now.date().isoformat():
+        return True                     # whatever day the cloud says that the plan is from
     try:
         day = date.fromisoformat(str(doc.get("run_id", ""))[:10])
     except ValueError:                  # a run that was named by hand
@@ -155,6 +163,10 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
         _family_too(doc_id, doc, tmap, now)
         _done(doc_id)
         return
+    if before == outbox.UNSURE:         # nor that this may have
+        _family_too(doc_id, doc, tmap, now)
+        _not_confirmed(doc_id)
+        return
     if before == outbox.GAVE_UP:        # the lead was told that nothing went out, so nothing does
         db().collection(ACTIONS).document(doc_id).update({"status": "failed", "result": "gave_up"})
         return
@@ -163,7 +175,7 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
         return
     # Something was meant to happen, so the lead hears it if it does not.
     counted_on = before == outbox.WAITING or (is_sensitive and outbox.was_shown(doc_id, action_tok))
-    if _too_old(doc, now):
+    if _too_old(doc_id, doc, now):
         _refuse(doc_id, action_tok, ["too_old"], counted_on)
         return
     if is_sensitive:
@@ -220,7 +232,7 @@ def _execute(doc_id: str, doc: dict, tmap: scrub.TokenMap, stop_heard: bool = Fa
             print(f"[poller] cannot send without asking: {type(e).__name__}")
             _ask_after_all(doc_id)
             return
-    outbox.starting(doc_id, now)        # raises if it cannot be written, and then nothing goes out
+    outbox.starting(doc_id, now, _own_time(action_tok, now))   # raises if it cannot be written, and then nothing goes out
     if atype == "media_pause":
         ha.call_service(domain, service, {"entity_id": a["entity"]})
     elif atype == "calendar_create_event":
@@ -306,15 +318,19 @@ def _why(e: Exception) -> str:
 def _unsure(doc_id: str, doc: dict, tmap: scrub.TokenMap, now: datetime) -> None:
     """It may have gone out. Not again by itself, but the lead hears about it."""
     action = _action_of(doc)
-    if action.get("action_type") == "send_briefing" and not _too_old(doc, now):
+    if action.get("action_type") == "send_briefing" and not _too_old(doc_id, doc, now):
         # A repeat does no harm here, and a missing one does.
         note = (f"I'm not sure this morning's briefing reached you, so here it is again.\n\n"
                 f"{_start_of(action.get('message'), MAX_MESSAGE)}")
     else:
         note = (f"I'm not sure about {_what(action)}. I was interrupted while I was at it, so I "
                 "won't do it again by myself. Please check.")
-    outbox.sent(doc_id, now, note)
+    outbox.unsure(doc_id, now, note)
     _family_too(doc_id, doc, tmap, now)
+    _not_confirmed(doc_id)
+
+
+def _not_confirmed(doc_id: str) -> None:
     db().collection(ACTIONS).document(doc_id).update({"status": "unsure", "result": "not_confirmed"})
 
 
@@ -340,7 +356,7 @@ def _run(ref, doc_id: str, tmap: scrub.TokenMap, stop_heard: bool) -> None:
     now, kind = datetime.now(_policy().tz), str(_action_of(doc).get("action_type"))
     before = outbox.state(doc_id)
     # Done, or halfway and unreadable just now. Either way it is looked at again when the claim runs out.
-    if before in (outbox.SENT, outbox.GAVE_UP) or (before == outbox.SENDING and not doc):
+    if before in (outbox.SENT, outbox.UNSURE, outbox.GAVE_UP) or (before == outbox.SENDING and not doc):
         return
     if trust.was_sent(doc_id):          # its own report says that it may have gone out
         ref.update({"status": "failed", "result": _why(error)})
@@ -420,7 +436,7 @@ def _notify_slips(tmap: scrub.TokenMap, stop_heard: bool = False) -> None:
         try:
             action = db().collection(ACTIONS).document(snap.id).get().to_dict() or {}
             now = datetime.now(policy.tz)
-            if _too_old(action, now):
+            if _too_old(snap.id, action, now):
                 _expire(snap.id)
                 continue
             # What would go out, from the action itself and never cut: a yes is only for what was shown.
@@ -509,15 +525,16 @@ def _decide(slip_id: str, approved: bool, via: str) -> None:
         outbox.no_yes(action_id, datetime.now(timezone.utc))
     if s.get("status") == "approved" and tapped and (not approved or s.get("decided_via") == "console"):
         if outbox.state(action_id) not in ("", outbox.WAITING):
-            if not approved and outbox.state(action_id) == outbox.SENT:
+            if not approved and outbox.state(action_id) in (outbox.SENT, outbox.UNSURE):
                 action = db().collection(ACTIONS).document(action_id).get().to_dict() or {}
-                outbox.add_note(f"Your No to {_what(_action_of(action))} came too late. It had already gone out.")
+                had = "had" if outbox.state(action_id) == outbox.SENT else "may have"
+                outbox.add_note(f"Your No to {_what(_action_of(action))} came too late. It {had} already gone out.")
             return                      # else nothing went out yet, so the newest tap counts
     elif not s or s.get("status") in ("approved", "denied", "done", "expired"):
         return
     if approved:
         action = db().collection(ACTIONS).document(action_id).get().to_dict() or {}
-        if _too_old(action, datetime.now(_policy().tz)):
+        if _too_old(action_id, action, datetime.now(_policy().tz)):
             outbox.add_note(f"You approved {_what(_action_of(action))}, but it is from an earlier day. "
                             "That one is too old, so nothing was sent.")
             _expire(slip_id)

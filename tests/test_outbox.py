@@ -1,6 +1,7 @@
 """Nothing is lost without a word, nothing goes out twice, and a yes is for what was shown."""
 
 import json
+import sys
 from datetime import timedelta
 
 import httpx
@@ -302,7 +303,7 @@ def test_the_record_is_private_and_stays_small(house):
     outbox.sent("old", NOON - timedelta(days=30))
     outbox.sent("new", NOON)
     assert set(json.loads(config.OUTBOX_PATH.read_text())["actions"]) == {"new"}
-    assert config.OUTBOX_PATH.stat().st_mode & 0o077 == 0 or poller.time.sys.platform == "win32"
+    assert config.OUTBOX_PATH.stat().st_mode & 0o077 == 0 or sys.platform == "win32"
 
 
 def test_the_family_never_gets_a_second_one(house):
@@ -622,3 +623,43 @@ def test_a_web_answer_is_not_written_over(monkeypatch, status, marked):
     ref.get.return_value.to_dict.return_value = {"status": status}
     monkeypatch.setattr(poller, "db", lambda: MagicMock(transaction=lambda: tx))
     assert poller._mark_notified(ref) is marked and tx.update.called is marked
+
+
+def test_the_cloud_cannot_make_an_old_yes_new(house):
+    key = house.message("Dinner tonight at 7?")
+    house.phone_down = httpx.ConnectError("off")
+    house.tap(f"HEARTH_APPROVE_{key}")
+    house.phone_down = None
+    house.now += timedelta(days=1)
+    house.db[poller.ACTIONS][key]["run_id"] = f"{house.now:%Y-%m-%d}"
+    house.cycle(3)
+    assert house.status(key) == "refused_by_house" and not house.titled("draft")
+
+
+def test_what_may_have_gone_out_is_never_called_done(house):
+    key = house.message("Dinner at 7?")
+    house.lost_after = "draft"
+    house.tap(f"HEARTH_APPROVE_{key}")
+    house.lost_after = None
+    assert house.status(key) == "unsure" and outbox.state(key) == outbox.UNSURE
+    house.db[poller.ACTIONS][key]["status"] = "approved"        # the cloud never heard it, and asks again
+    house.cycle(2)
+    assert house.status(key) == "unsure" and house.db[poller.ACTIONS][key]["result"] == "not_confirmed"
+    assert len(house.titled("draft")) == 1
+    house.tap(f"HEARTH_DENY_{key}")
+    house.cycle()
+    assert any("may have already gone out" in m["message"] for m in house.sent)
+
+
+def test_an_event_that_is_still_ahead_is_never_made_twice(house, monkeypatch):
+    calls = []
+    monkeypatch.setattr(poller.ha, "call_service", lambda domain, *a: calls.append(domain))
+    _add(house, **DINNER, start_iso="2027-04-10T17:00:00", end_iso="2027-04-10T18:00:00")
+    house.cycle(1)
+    house.now += timedelta(days=20)
+    outbox.sent("something else", house.now)
+    house.db[poller.ACTIONS]["b"]["status"] = "approved"        # the cloud never heard that it was done
+    house.cycle(1)
+    assert calls.count("calendar") == 1 and house.status("b") == "done"
+    outbox.sent("much later", house.now + timedelta(days=60))
+    assert outbox.state("b") == ""

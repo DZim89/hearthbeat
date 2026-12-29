@@ -19,12 +19,12 @@ from typing import Any
 from house import config
 from house.lock import locked
 
-SENDING, SENT, WAITING, GAVE_UP = "sending", "sent", "waiting", "gave_up"
+SENDING, SENT, UNSURE, WAITING, GAVE_UP = "sending", "sent", "unsure", "waiting", "gave_up"
 # After a clear refusal, like Home Assistant restarting. About an hour in all.
 WAITS_S = (30, 60, 120, 240, 480, 900, 900, 900)
 # After no answer, a question or a note may have arrived. So a few times, far apart.
 NO_ANSWER_WAIT, NO_ANSWER_TRIES = timedelta(minutes=10), 3
-KEEP_DAYS = 14      # older approvals are refused for their age
+KEEP_DAYS = 14      # older approvals are refused for their age, and `until` keeps the others longer
 
 
 class Broken(RuntimeError):
@@ -71,7 +71,7 @@ def _row(action_id: str) -> dict[str, Any]:
 def _set(action_id: str, now: datetime, note: str = "", **change: Any) -> None:
     with _open() as data:
         oldest = (now - timedelta(days=KEEP_DAYS)).timestamp()
-        data["actions"] = {k: r for k, r in data["actions"].items() if r.get("at", 0) >= oldest}
+        data["actions"] = {k: r for k, r in data["actions"].items() if max(r.get("at", 0), r.get("until", 0)) >= oldest}
         data["actions"].setdefault(action_id, {}).update(change, at=now.timestamp())
         _add(data, note)
 
@@ -80,12 +80,18 @@ def state(action_id: str) -> str:
     return str(_row(action_id).get("state", ""))
 
 
-def starting(action_id: str, now: datetime) -> None:
-    _set(action_id, now, state=SENDING)
+def starting(action_id: str, now: datetime, until: datetime | None = None) -> None:
+    """`until`: an action with its own time can still come back then, so it is remembered for that long."""
+    _set(action_id, now, state=SENDING, **({"until": until.timestamp()} if until else {}))
 
 
 def sent(action_id: str, now: datetime, note: str = "") -> None:
     _set(action_id, now, note, state=SENT)
+
+
+def unsure(action_id: str, now: datetime, note: str) -> None:
+    """It may have gone out, so it is not done again."""
+    _set(action_id, now, note, state=UNSURE)
 
 
 def gave_up(action_id: str, now: datetime, note: str) -> None:
@@ -132,7 +138,8 @@ def may_ask(action_id: str, action: dict[str, Any], now: datetime) -> bool:
 def asking(action_id: str, action: dict[str, Any], now: datetime) -> None:
     row = _row(action_id)
     asks = row.get("asks", 0) if row.get("shown") == digest(action) else 0
-    _set(action_id, now, shown=digest(action), asked=now.timestamp(), asks=asks + 1, arrived=False, yes="")
+    _set(action_id, now, shown=digest(action), asked=now.timestamp(), asks=asks + 1, arrived=False, yes="",
+         day=now.date().isoformat())
 
 
 def asked(action_id: str, now: datetime, arrived: bool) -> None:
@@ -143,6 +150,11 @@ def asked(action_id: str, now: datetime, arrived: bool) -> None:
 def arrived(action_id: str) -> bool:
     """Whether the question surely arrived. Then only the cloud still has to hear it."""
     return bool(_row(action_id).get("arrived"))
+
+
+def asked_on(action_id: str) -> str:
+    """The day of the last question about it. The cloud can change the day of its plan, but not this."""
+    return str(_row(action_id).get("day", ""))
 
 
 def was_shown(action_id: str, action: dict[str, Any]) -> bool:

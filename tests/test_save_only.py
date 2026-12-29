@@ -245,6 +245,7 @@ def test_only_these_files_can_open_a_connection():
     assert httpx_calls == {("ha.py", "get"), ("ha.py", "post"), ("privacy_gateway.py", "post")}
     assert imports == {
         *((name, "httpx") for name in ("ha.py", "privacy_gateway.py")),
+        ("privacy_gateway.py", "socket"),                                                           # to look a name up
         *((name, "httpx") for name in ("action_poller.py", "ahead.py", "look.py", "todo.py")),      # its errors only
         *((name, "google.cloud") for name in ("action_poller.py", "email_ingest.py", "snapshot_mirror.py")),
         *(("privacy_gateway.py", f"google.adk.{m}") for m in ("agents", "models.lite_llm", "tools")),

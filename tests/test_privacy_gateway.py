@@ -160,16 +160,52 @@ def test_a_cut_off_qwen_answer_is_no_answer(monkeypatch):
 
 @pytest.mark.parametrize("host, ok", [
     ("127.0.0.1", True), ("localhost", True), ("192.168.1.20", True), ("10.1.2.3", True), ("100.100.1.1", True),
-    ("[::1]", True), ("[fd00::1]", True), ("ollama", True), ("box.lan", True), ("box.local.", True),
-    ("8.8.8.8", False), ("172.32.0.1", False), ("ai.example.com", False), ("box.lan.example.com", False),
-    ("134744072", False), ("0x8080808", False), ("127.1.example", False), ("[2001:4860::1]", False), ("", False)])
-def test_the_local_model_has_to_be_in_the_house(monkeypatch, host, ok):
+    ("[::1]", True), ("[fd00::1]", True), ("box.lan", True), ("ollama", True),
+    ("8.8.8.8", False), ("172.32.0.1", False), ("ai.example.com", False), ("two.lan", False), ("public.lan", False),
+    ("134744072", False), ("0x8080808", False), ("[2001:4860::1]", False), ("[::ffff:8.8.8.8]", False), ("nobody.lan", False)])
+def test_the_local_model_has_to_be_in_the_house(names, monkeypatch, host, ok):
+    try:
+        assert pg._at_home(f"http://{host}:8000/v1")["url"] and ok
+    except RuntimeError:
+        assert not ok
+
+
+NAMES = {"box.lan": ["192.168.1.20"], "ollama": ["172.18.0.3", "fd00::3"], "localhost": ["::1", "127.0.0.1"],
+         "ai.example.com": ["8.8.8.8"], "public.lan": ["8.8.8.8"], "two.lan": ["192.168.1.20", "8.8.8.8"]}
+
+
+@pytest.fixture
+def names(monkeypatch):
+    """Names are looked up here. Addresses, also strange ones, are read as the system does."""
+    real, asked = pg.socket.getaddrinfo, []
+
+    def look_up(host, port, **kwargs):
+        asked.append(host)
+        if host in NAMES:
+            return [(0, 0, 0, "", (address, port)) for address in NAMES[host]]
+        return real(host, port, flags=pg.socket.AI_NUMERICHOST, **kwargs)
+
+    monkeypatch.setattr(pg.socket, "getaddrinfo", look_up)
+    return asked
+
+
+def test_the_prompt_goes_to_the_address_that_was_checked(names, monkeypatch):
+    """A name that is looked up twice could answer with another address the second time."""
     from house import config
-    assert config.is_at_home(host) is ok
+    sent = []
+    monkeypatch.setattr(httpx, "post", lambda url, **k: sent.append((url, k["headers"])) or httpx.Response(
+        200, request=httpx.Request("POST", url), json={"choices": [{"message": {"content": "[]"}}], "response": "[]"}))
+    monkeypatch.setattr(config, "QWEN_BASE", "http://box.lan:8000/v1")
+    monkeypatch.setattr(config, "OLLAMA_BASE", "http://ollama:11434")
+    pg.qwen_chat("x")
+    pg.ollama_generate("x")
+    assert sent == [("http://192.168.1.20:8000/v1/chat/completions", {"Host": "box.lan:8000"}),
+                    ("http://172.18.0.3:11434/api/generate", {"Host": "ollama:11434"})]
+    assert names == ["box.lan", "ollama"]
 
 
 @pytest.mark.parametrize("base", ["https://ai.example.com/v1", "http://box.lan@ai.example.com", "http://box.lan:1@8.8.8.8"])
-def test_nothing_is_sent_to_a_model_outside(monkeypatch, base):
+def test_nothing_is_sent_to_a_model_outside(names, monkeypatch, base):
     from house import config
     sent = []
     monkeypatch.setattr(httpx, "post", lambda url, **k: sent.append(k["trust_env"]) or httpx.Response(
