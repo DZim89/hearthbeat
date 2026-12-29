@@ -248,13 +248,16 @@ def interpret(boxes: list[Box], today: date, rules: Rules) -> tuple[date, list[E
         if box.unread:
             found.append(Ask(f"{name}: I could not read this day. What stands there?", _on_wall(day, ""), {"day": day.isoformat(), "title": None}))
             continue
-        if box.boxed:
-            found.append(Entry(day, rules.boxed, _on_wall(day, FRAME)) if rules.boxed else
-                         Ask(f"{name}: what does the box around the number mean?", _on_wall(day, FRAME), {"day": day.isoformat(), "title": None}))
         second = day + timedelta(days=board.COLUMNS)
         two = len(numbers) == 2 and numbers == [day.day, second.day]
         if two:
             shown.add(second)
+        if box.boxed and two:
+            found.append(Ask(f"There is a drawn box around {day:%B} {day.day} or {second:%B} {second.day}. Which day is it?",
+                             _on_wall(day, FRAME), {"title": rules.boxed or None, "day": None}))
+        elif box.boxed:
+            found.append(Entry(day, rules.boxed, _on_wall(day, FRAME)) if rules.boxed else
+                         Ask(f"{name}: what does the box around the number mean?", _on_wall(day, FRAME), {"day": day.isoformat(), "title": None}))
         unused = not numbers and day.month != main_month(start, len(boxes)).month
         lines = list({_plain(x): x for x in box.lines}.values())
         words = [x for x in lines if not _RANGE.match(x)]
@@ -380,11 +383,15 @@ def on_the_calendar(first: date, last: date) -> list[tuple[str, str, str | None]
 
 
 def _same(one: str, other: str) -> bool:
-    """The same thing on the wall, also if the model read a letter differently this time. Never with other numbers."""
+    """The same thing on the wall, also if the model read a letter differently this time. Never with other numbers,
+    and never with a word more or less: "no school" is not "school"."""
     if one[:10] != other[:10]:
         return False
-    a, b = _plain(one[10:]), _plain(other[10:])
-    return a == b or bool(a and b) and re.findall(r"\d+", a) == re.findall(r"\d+", b) and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+    a, b = _plain(one[10:]).split(), _plain(other[10:]).split()
+    if "".join(a) == "".join(b):
+        return True
+    return len(a) == len(b) and all(x == y or min(len(x), len(y)) >= 4 and re.findall(r"\d+", x) == re.findall(r"\d+", y)
+                                    and difflib.SequenceMatcher(None, x, y).ratio() >= 0.75 for x, y in zip(a, b, strict=True))
 
 
 def compare(found: list[Entry | Ask], checked: list[dict[str, Any]], month: date) -> dict[str, list]:
@@ -401,7 +408,7 @@ def compare(found: list[Entry | Ask], checked: list[dict[str, Any]], month: date
         else:
             out["new" if isinstance(thing, Entry) else "ask"].append(thing.row())
     # Only against the same board: the one for next month also has some of these days, but not what is written there.
-    out["gone"] = [r for r in checked if r.get("on_wall") and not r.get("skip") and r.get("board") == f"{month:%Y-%m}" and r not in seen]
+    out["gone"] = [r for r in checked if r.get("on_wall") and not r.get("skip") and f"{month:%Y-%m}" in r.get("boards", ()) and r not in seen]
     return out
 
 
@@ -447,8 +454,15 @@ def read(photo: Path, today: date | None = None) -> dict[str, Any]:
         notes.append("The photo is small. Is every box around a number in the list? A closer photo shows them better.")
     last, month = first + timedelta(days=len(boxes) - 1), main_month(first, len(boxes))
     _keep_unfinished()
+    checked = _load("checked.yaml").get("entries") or []
+    changes = compare(found, checked, month)
+    for r in changes["known"]:          # the last days of a month stand on two boards
+        if f"{month:%Y-%m}" not in r["boards"]:
+            r["boards"].append(f"{month:%Y-%m}")
+    if changes["known"] and not config.SAVE_ONLY:
+        _write("checked.yaml", {"entries": checked})
     reading = {"board": f"{month:%Y-%m}", "first": first.isoformat(), "last": last.isoformat(), "notes": notes,
-               **compare(found, _load("checked.yaml").get("entries") or [], month)}
+               **changes}
     _write("as_read.yaml", reading)         # to know later what was changed by hand
     path = _write("reading.yaml", reading, HOW_TO)
     print(f"[wall] {first:%B} {first.day} to {last:%B} {last.day}: " + ", ".join(
@@ -522,7 +536,7 @@ def add() -> tuple[int, int, list[dict[str, Any]]]:
                 "entity_id": config.WALL_CALENDAR_ENTITY, "summary": r["title"], "description": "From the calendar on the wall", **when})
             added += 1
             there.append((r["day"], _plain(r["title"]), start))
-        done.append({**r, "board": reading.get("board")})
+        done.append({**r, "boards": [reading.get("board")]})
         remember()                          # after each one, so that a break in the middle adds nothing twice
     remember()
     if not config.SAVE_ONLY:

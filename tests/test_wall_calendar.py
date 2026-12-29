@@ -255,9 +255,10 @@ def test_a_week_that_is_not_in_the_photo_is_said(rules):
 def test_two_days_in_one_box(rules):
     may = _boxes(date(2027, 4, 25), 35)
     may[28] = Box("23/30", ("DENTIST @ 2", "7-11"))
-    may[29] = Box("24/31", ())
+    may[29] = Box("24/31", (), boxed=True)
     _, found, notes = interpret(may, date(2027, 5, 3), rules)
-    assert [f.question for f in found] == [f"\"{x}\" stands in the box of both May 23 and May 30. Which day is it?" for x in ("DENTIST @ 2", "7-11")] and notes == []
+    assert [f.question for f in found] == [f"\"{x}\" stands in the box of both May 23 and May 30. Which day is it?" for x in ("DENTIST @ 2", "7-11")] + [
+        "There is a drawn box around May 24 or May 31. Which day is it?"] and notes == []
 
 
 def test_a_note_in_an_unused_box(rules):
@@ -419,6 +420,14 @@ def test_a_change_on_the_wall_shows_and_only_the_new_part_is_added(home, photo, 
     assert _counts(photo({**MARCH, date(2027, 3, 9): ["12-7"]})) == (0, 0, 0, 2)              # said once
 
 
+@pytest.mark.parametrize("before, after, same", [
+    ("SCHOOL", "NO SCHOOL", False), ("BOOK FAIR", "BOOK FAlR", True), ("S.DENTIST @ 4", "S.DENT IST @ 4", True), ("VET @ 3", "VET @ 4", False),
+    ("PIANO", "PIANO OFF", False), ("SAM GAME", "RILEY GAME", False), ("SOCCER", "S0CCER", False),
+])
+def test_only_a_letter_read_differently_is_the_same(before, after, same):
+    assert wall_calendar._same(f"2027-03-10 {before}", f"2027-03-10 {after}") is same
+
+
 def test_what_the_model_missed_can_be_taken_out_of_gone(home, photo):
     photo(MARCH)
     wall_calendar.add()
@@ -433,6 +442,8 @@ def test_the_next_month_does_not_call_this_one_gone(home, photo):
     april = photo({date(2027, 4, 1): ["2-10"], date(2027, 4, 20): ["VET @ 3"]}, start=date(2027, 3, 28), today=date(2027, 4, 2))
     assert _counts(april) == (1, 0, 0, 1)
     wall_calendar.add()
+    erased = photo({date(2027, 4, 20): ["VET @ 3"]}, start=date(2027, 3, 28), today=date(2027, 4, 2))
+    assert [r["on_wall"] for r in erased["gone"]] == ["2027-04-01 2-10"]           # it was on this board too, though added from the other
     assert _counts(photo({**MARCH, date(2027, 3, 30): ["S.DENTIST @ 2"], date(2027, 4, 1): ["2-10"]})) == (0, 0, 0, 4)
 
 
