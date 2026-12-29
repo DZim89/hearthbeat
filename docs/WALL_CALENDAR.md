@@ -73,4 +73,5 @@ If the model only missed it, take it out of `gone`.
 - An iPhone may save photos as HEIC. Save or send it as JPEG.
 - The table has to be printed, with 7 columns. A calendar drawn by hand was not tried.
 - ffmpeg has to be installed. It opens and cuts the photo.
-- Tested with one made-up picture, one real photo and one model. Handwriting differs, so look at every reading.
+- Tested with one made-up picture, on which Gemma 4 8B read all 13 written entries, and one real photo, on
+  which every day and drawn box was found. Handwriting differs, so look at every reading.

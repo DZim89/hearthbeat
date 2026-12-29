@@ -26,6 +26,8 @@ WRITTEN = {
     date(2027, 3, 18): ["12-7"], date(2027, 3, 23): ["7-11"], date(2027, 3, 25): ["S.DENTIST @ 4"], date(2027, 3, 30): ["Q.ORTHO @ 10"],
     date(2027, 4, 1): ["2-10"],
 }
+# Gemma 4 8B read all of it right, but on these days it gave the hours as the number and the other way round.
+SWAPPED = {date(2027, 2, 28), date(2027, 3, 4), date(2027, 3, 9), date(2027, 3, 18), date(2027, 3, 23), date(2027, 4, 1)}
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg opens the photo")
 
 
@@ -96,7 +98,12 @@ def model(monkeypatch):
         asked.append(picture)
         day = START + timedelta(days=len(asked) - 1)
         number = "27" if day == date(2027, 3, 21) else str(day.day)     # one is read wrongly, as it happens
-        return "```json\n" + json.dumps({"number": number, "entries": WRITTEN.get(day, [])}) + "\n```"
+        entries = WRITTEN.get(day, [])
+        if day in SWAPPED:
+            number, entries = entries[0], [number]
+        elif entries == ["S.DENTIST @ 4"]:
+            entries = ["S.DENT IST", "@ 4"]
+        return "```json\n" + json.dumps({"number": number, "entries": entries}) + "\n```"
     monkeypatch.setattr(wall_calendar, "ollama_generate", answer)
     return asked
 
