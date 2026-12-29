@@ -113,7 +113,7 @@ def family_names(tmap: scrub.TokenMap) -> tuple[str, ...]:
         return ()
     members = (yaml.safe_load(config.MEMBERS_PATH.read_text(encoding="utf-8")) or {}).get("members") or {}
     wanted = set(members) - _lead()
-    return tuple({a for a, token in tmap.aliases() if token in wanted and a.lower() not in ("mom", "dad")})
+    return tuple(sorted({a for a, token in tmap.aliases() if token in wanted and a.lower() not in ("mom", "dad")}))
 
 
 def _names_one(text: str, names: tuple[str, ...]) -> bool:

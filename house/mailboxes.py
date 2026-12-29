@@ -91,6 +91,16 @@ class Sources:
     rules: family.Rules = family.Rules()
 
 
+class _NoDoubles(yaml.SafeLoader):
+    """YAML lets a second list of the same name replace the first one without a word."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        keys = [self.construct_object(k, deep=True) for k, _ in node.value]
+        if twice := [k for k in keys if keys.count(k) > 1]:
+            raise ValueError(f"the sources file has {twice[0]!r} twice")
+        return super().construct_mapping(node, deep)
+
+
 def _part(row: Any, where: str, **kinds: type) -> dict[str, Any]:
     """A misspelt word or a "true" in quotes could quietly open what should stay closed, so neither is let through."""
     if row is None:
@@ -110,7 +120,7 @@ def load(tmap: scrub.TokenMap | None = None) -> Sources:
     """Empty when the house has no such file. A mistake in it stops everything, with a reason."""
     if config.SOURCES_PATH is None or not config.SOURCES_PATH.exists():
         return Sources()
-    data = _part(yaml.safe_load(config.SOURCES_PATH.read_text(encoding="utf-8")), "the file",
+    data = _part(yaml.load(config.SOURCES_PATH.read_text(encoding="utf-8"), _NoDoubles), "the file",
                  mailboxes=dict, calendars=dict, family_senders=list, never_senders=list)
     boxes, calendars = [], []
     for label, row in data.get("mailboxes", {}).items():
@@ -352,18 +362,25 @@ def _hash(*parts: str) -> str:
 def _same_as(sender: str, subject: str, body: str, files: str) -> str:
     """The same for one mail sent to two addresses. Each copy often has links and an
     address of its own, so those do not count."""
-    text = re.sub(r"\S+@\S+", " ", untrusted.strip_links(untrusted.canonicalize(f"{subject}\n{body}")[0]))
+    words = untrusted.strip_links(untrusted.canonicalize(f"{subject}\n{body}")[0]).split()
+    text = " ".join(w for w in words if "@" not in w)
     return _hash(sender.lower(), re.sub(r"[\W_]+", " ", text).strip().lower(), files)
 
 
 # ---- one round --------------------------------------------------------------
+
+def _content(part: Any) -> str:
+    """Of an attachment. A mail that was forwarded as a file holds further parts, and no text of its own."""
+    inside = part.get_payload()
+    return "".join(map(_content, inside)) if isinstance(inside, list) else str(inside)
+
 
 def _readable(raw: bytes) -> tuple[str, str, str, str]:
     """(sender, subject, body) as a person sees them, and a hash of what is attached."""
     msg = BytesParser(policy=email_policy.default).parsebytes(raw)
     mail = mail_guard.read_mail(msg)
     sender = " ".join(str(msg.get("from", "")).split())[:200]
-    files = _hash(*(str(part.get_payload()) for part in msg.iter_attachments())) if msg.is_multipart() else ""
+    files = _hash(*map(_content, msg.iter_attachments())) if msg.is_multipart() else ""
     return sender, " ".join(mail.subject.split()), mail.body, files
 
 
@@ -383,6 +400,7 @@ def _since(box: Mailbox, state: dict[str, Any], now: datetime) -> datetime:
 
 def _read_one(box: Mailbox, rules: family.Rules, state: dict[str, Any], now: datetime) -> dict[str, int]:
     counts, told = {"kept": 0, "left out": 0, "twice": 0, "unsure": 0}, False
+    open_mail = False           # one that has to be tried again. Then the next round goes back as far as this one
 
     def settled(key: str) -> None:
         state["seen"][key] = now.timestamp()
@@ -405,6 +423,8 @@ def _read_one(box: Mailbox, rules: family.Rules, state: dict[str, Any], now: dat
                     outbox.add_note(f"I can't open some mail in your \"{box.label}\" inbox. Please have a look there yourself.")
                 told = True
                 settled(key)
+            else:
+                open_mail = True
             continue
         name = f"mail-{key}-{int(arrived.timestamp())}"
         try:
@@ -429,6 +449,7 @@ def _read_one(box: Mailbox, rules: family.Rules, state: dict[str, Any], now: dat
             counts["unsure"] += 1
             if state["tries"][key] < MAX_TRIES:
                 print(f"[mail] a mail could not be sorted ({type(e).__name__}), so it is tried again")
+                open_mail = True
                 continue
             kept, folder = True, config.WATCH_DIR / "failed"        # a person is told: held_notice() counts this folder
         else:
@@ -437,6 +458,8 @@ def _read_one(box: Mailbox, rules: family.Rules, state: dict[str, Any], now: dat
             _hand_over(raw, name, folder)
             state["same"].setdefault(same, []).append(arrived.timestamp())
         settled(key)
+    if not open_mail:
+        state["done"][box.label] = now.timestamp()
     return counts
 
 
@@ -473,7 +496,6 @@ def read_all(now: datetime | None = None) -> dict[str, str]:
         try:
             counts = _read_one(box, sources.rules, state, now)
             state["failing"].pop(box.label, None)
-            state["done"][box.label] = now.timestamp()
             outcome[box.label] = ", ".join(f"{n} {what}" for what, n in counts.items() if n) or "nothing new"
             if any(counts.values()):
                 events.emit("mailbox_read", **{k.replace(" ", "_"): v for k, v in counts.items()})
