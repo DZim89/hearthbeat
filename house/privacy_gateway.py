@@ -153,7 +153,8 @@ def ollama_generate(prompt: str, max_tokens: int = 512, picture: bytes | None = 
         **_at_home(f"{config.OLLAMA_BASE}/api/generate"),
         json={
             "model": model or config.GEMMA_MODEL,
-            **({"images": [base64.b64encode(picture).decode()]} if picture else {}),
+            # A picture model that thinks first would use up max_tokens before it answers.
+            **({"images": [base64.b64encode(picture).decode()], "think": False} if picture else {}),
             "prompt": prompt,
             "stream": False,
             # Stay resident between the 15-min mirror cycles — a cold reload

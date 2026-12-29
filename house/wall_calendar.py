@@ -164,7 +164,7 @@ def first_day(boxes: list[Box], today: date) -> date:
     numbers = [int(b.number) if re.fullmatch(r"[1-9]|[12]\d|3[01]", b.number) else None for b in boxes]
     there = [i for i, n in enumerate(numbers) if n]
     fits: list[tuple[float, date]] = []
-    for back in range(-120, 60):
+    for back in range(-21, 50):         # a photo is taken while the board is in use, or shortly before or after
         start = today - timedelta(days=back)
         if start.weekday() not in (6, 0):           # weeks on the wall start on Sunday or Monday
             continue
@@ -173,7 +173,7 @@ def first_day(boxes: list[Box], today: date) -> date:
     fits.sort(reverse=True)
     if len(there) < 20 or fits[0][0] < 0.7:
         raise Unclear("I could not read enough of the day numbers. A photo from straight in front, with no glare, would help")
-    if fits[1][0] > fits[0][0] - 0.15:
+    if fits[1][0] > fits[0][0] - 0.08:
         raise Unclear("the day numbers fit more than one month, so I can't tell which one it is")
     return fits[0][1]
 
