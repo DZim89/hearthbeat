@@ -659,6 +659,18 @@ def test_a_notice_is_not_repeated_when_the_file_will_not_move(monkeypatch, tmp_p
     assert [f.name for f in g.held_notice()[1]] == ["b.eml"]
 
 
+def test_held_notice_zero_wait_ignores_subsecond_mtime_skew(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "WATCH_DIR", tmp_path)
+    held = tmp_path / "held"
+    held.mkdir()
+    path = held / "skew.eml"
+    path.write_bytes(b"x")
+    mtime = path.stat().st_mtime
+    monkeypatch.setattr(g.time, "time", lambda: mtime - 0.001)
+    assert [f.name for f in g.held_notice()[1]] == ["skew.eml"]
+    assert g.held_notice(older_than_s=60) == ("", [])
+
+
 def test_unscreenable_mail_is_retried_then_set_aside_never_sent(ingest, monkeypatch, tmp_path):
     from house import email_ingest
 

@@ -570,14 +570,15 @@ def held_notice(older_than_s: float = 0) -> tuple[str, list[Path]]:
     """One fixed line for a person, and the files it covers. Counts mail set
     aside that nobody has been told about yet, from local folders only. Carries
     no sender or subject, since either could be the attack."""
-    cutoff = time.time() - older_than_s
+    cutoff = time.time() - older_than_s if older_than_s > 0 else None
     waiting = [path for path, state in sorted(_stuck.items()) if state == (_digest(path), False)]
     for folder in _SET_ASIDE:
         waiting += sorted((config.WATCH_DIR / folder).glob("*.eml"))
     files = []
     for path in waiting:
         try:
-            if not was_told(path) and path.stat().st_mtime <= cutoff:
+            stat = path.stat()
+            if not was_told(path) and (cutoff is None or stat.st_mtime <= cutoff):
                 files.append(path)
         except FileNotFoundError:       # moved just now, by a person or by us
             continue
